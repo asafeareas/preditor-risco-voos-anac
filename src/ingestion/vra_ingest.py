@@ -203,11 +203,11 @@ def download_vra_month(ym: YearMonth, timeout: int = 60) -> bytes | None:
     return None
 
 
-def upload_to_s3(local_path: Path, bucket: str, s3_key: str) -> None:
+def upload_to_s3(local_path: Path, bucket: str, s3_key: str, region_name: str = "us-east-2") -> None:
     """Envia um arquivo local para o Amazon S3 (usado quando a conta AWS estiver ativa)."""
     import boto3  # Import tardio para permitir execução 100% local sem credenciais AWS
 
-    s3 = boto3.client("s3")
+    s3 = boto3.client("s3", region_name=region_name)
     s3.upload_file(str(local_path), bucket, s3_key)
     logger.info("Upload S3 concluído: s3://%s/%s", bucket, s3_key)
 
@@ -217,6 +217,7 @@ def ingest_period(
     end: YearMonth,
     base_dir: Path = DEFAULT_BASE_DIR,
     s3_bucket: str | None = None,
+    aws_region: str = "us-east-2",
     force: bool = False,
 ) -> list[Path]:
     """Executa a ingestão completa (raw CSV + silver Parquet particionado) para o período."""
@@ -251,8 +252,8 @@ def ingest_period(
         silver_paths.append(silver_path)
 
         if s3_bucket:
-            upload_to_s3(raw_path, s3_bucket, f"raw/{partition}/{raw_path.name}")
-            upload_to_s3(silver_path, s3_bucket, f"silver/{partition}/{silver_path.name}")
+            upload_to_s3(raw_path, s3_bucket, f"raw/{partition}/{raw_path.name}", region_name=aws_region)
+            upload_to_s3(silver_path, s3_bucket, f"silver/{partition}/{silver_path.name}", region_name=aws_region)
 
     return silver_paths
 
@@ -265,6 +266,7 @@ def build_cli() -> argparse.ArgumentParser:
     parser.add_argument("--end", required=True, help="Mês final no formato YYYY-MM (ex.: 2025-12)")
     parser.add_argument("--base-dir", default="data", help="Diretório base local (padrão: data)")
     parser.add_argument("--s3-bucket", default=None, help="Bucket AWS S3 opcional para upload automático")
+    parser.add_argument("--aws-region", default="us-east-2", help="Região AWS do bucket S3 (padrão: us-east-2)")
     parser.add_argument("--force", action="store_true", help="Rebaixa e reprocessa partições já existentes")
     return parser
 
@@ -278,6 +280,7 @@ def main() -> None:
         end=end,
         base_dir=Path(args.base_dir),
         s3_bucket=args.s3_bucket,
+        aws_region=args.aws_region,
         force=args.force,
     )
     logger.info("Ingestão finalizada. Total de partições silver geradas/verificadas: %d", len(paths))
