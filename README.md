@@ -17,7 +17,7 @@ flowchart LR
     ING --> S3R["Amazon S3 — raw/"]
     S3R --> ETL["Limpeza & Padronização Parquet"]
     ETL --> S3S["Amazon S3 — silver/"]
-    S3S --> ATH["Amazon Athena (SQL Analítico)"]
+    S3S --> ATH["DuckDB (S3 direto) / Amazon Athena (SQL)"]
     S3S --> FE["Feature Engineering Temporal (src/features)"]
     FE --> S3G["Amazon S3 — gold/"]
     S3G --> MOD["Modelagem Estatística & Calibração (src/modeling)"]

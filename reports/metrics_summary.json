@@ -1,0 +1,110 @@
+{
+  "n_total": 789695,
+  "splits": {
+    "train": 524456,
+    "val": 132963,
+    "test": 132276
+  },
+  "frente_a_regressao": {
+    "ols_hc3": {
+      "r2_adj_train": 0.02881,
+      "val_mae": 11.757,
+      "val_rmse": 26.614,
+      "test_mae": 16.577,
+      "test_rmse": 33.381,
+      "max_vif": 16.768
+    },
+    "log_ols_duan": {
+      "r2_adj_train_log": 0.06401,
+      "duan_smearing_factor": 3.5012,
+      "val_mae_pos": 8.878,
+      "val_rmse_pos": 25.355,
+      "test_mae_pos": 13.608,
+      "test_rmse_pos": 32.362
+    }
+  },
+  "frente_b_classificacao": {
+    "glm_binomial": {
+      "val": {
+        "roc_auc": 0.6355,
+        "pr_auc": 0.1418,
+        "brier": 0.0705,
+        "log_loss": 0.26532,
+        "ece": 0.00656,
+        "mean_pred_prob": 0.0718,
+        "mean_true_rate": 0.07817
+      },
+      "test": {
+        "roc_auc": 0.6447,
+        "pr_auc": 0.199,
+        "brier": 0.11469,
+        "log_loss": 0.38633,
+        "ece": 0.03441,
+        "mean_pred_prob": 0.11044,
+        "mean_true_rate": 0.13463
+      }
+    },
+    "lgbm_raw": {
+      "best_iteration": 81,
+      "val": {
+        "roc_auc": 0.6511,
+        "pr_auc": 0.1545,
+        "brier": 0.07013,
+        "log_loss": 0.26356,
+        "ece": 0.01125,
+        "mean_pred_prob": 0.06702,
+        "mean_true_rate": 0.07817
+      },
+      "test": {
+        "roc_auc": 0.632,
+        "pr_auc": 0.2042,
+        "brier": 0.11563,
+        "log_loss": 0.39259,
+        "ece": 0.04348,
+        "mean_pred_prob": 0.09122,
+        "mean_true_rate": 0.13463
+      }
+    },
+    "lgbm_platt": {
+      "val": {
+        "roc_auc": 0.6511,
+        "pr_auc": 0.1545,
+        "brier": 0.06995,
+        "log_loss": 0.2625,
+        "ece": 0.00187,
+        "mean_pred_prob": 0.07817,
+        "mean_true_rate": 0.07817
+      },
+      "test": {
+        "roc_auc": 0.632,
+        "pr_auc": 0.2042,
+        "brier": 0.11426,
+        "log_loss": 0.38575,
+        "ece": 0.02648,
+        "mean_pred_prob": 0.10866,
+        "mean_true_rate": 0.13463
+      }
+    },
+    "lgbm_isotonic": {
+      "val": {
+        "roc_auc": 0.6524,
+        "pr_auc": 0.151,
+        "brier": 0.06978,
+        "log_loss": 0.26176,
+        "ece": 0.0,
+        "mean_pred_prob": 0.07817,
+        "mean_true_rate": 0.07817
+      },
+      "test": {
+        "roc_auc": 0.6313,
+        "pr_auc": 0.1983,
+        "brier": 0.1142,
+        "log_loss": 0.38544,
+        "ece": 0.02426,
+        "mean_pred_prob": 0.11092,
+        "mean_true_rate": 0.13463
+      }
+    },
+    "selected_calibrator": "isotonic"
+  }
+}
