@@ -50,10 +50,38 @@ flowchart LR
 
 ---
 
-## Cronograma de Execução (72 Horas)
+## Como Executar o Projeto Ponta a Ponta
 
-- **Dia 1 (0–24h) — Dados, AWS & EDA Estatística:** ingestão dos últimos 12–18 meses do VRA (ANAC), pipeline `raw → silver → gold` (Parquet local + Amazon S3/Athena) e EDA com testes de hipótese.
-- **Dia 2 (24–48h) — Modelagem Estatística, Calibração & Monitoramento:** *feature engineering* temporal, Regressão Linear (duração do atraso) + GLM Binomial/LightGBM calibrado (risco de atraso/cancelamento), monitoramento de drift (PSI) e *Model Card*.
-- **Dia 3 (48–72h) — Produto, Storytelling & Deploy:** app Streamlit (Simulador + Monitoramento), relatório executivo orientado a negócio, deploy online e revisão final.
+```bash
+# 1. Ingestão ANAC VRA (raw CSV + silver Parquet + upload opcional S3)
+python -m src.ingestion.vra_ingest --start 2025-01 --end 2025-12 --s3-bucket preditor-voos-anac-asafe --aws-region us-east-1
 
-Para detalhes completos das bases públicas, estratégia estatística e regras de negócio, consulte [docs/escopo.md](docs/escopo.md).
+# 2. Consulta analítica direta no Amazon S3 via DuckDB (custo $0)
+python -m src.query_s3
+
+# 3. EDA Estatística e Testes de Hipótese
+python -m src.eda
+
+# 4. Engenharia de Features Estritamente Temporal (camada gold)
+python -m src.features.build_features --s3-bucket preditor-voos-anac-asafe --aws-region us-east-1
+
+# 5. Modelagem Estatística (OLS HC3, Log-OLS, GLM Binomial) + LightGBM Calibrado
+python -m src.modeling.train_models
+
+# 6. Monitoramento de Estabilidade (PSI) e Drift Mensal
+python -m src.monitoring.drift
+
+# 7. Dashboard Executivo Interativo (Streamlit)
+streamlit run app/streamlit_app.py
+```
+
+---
+
+## Documentação e Relatórios Entregues
+
+- **Escopo Técnico e de Negócio:** [docs/escopo.md](docs/escopo.md)
+- **Model Card (Diagnóstico e Calibração):** [docs/model_card.md](docs/model_card.md)
+- **Relatório Executivo para Stakeholders:** [reports/relatorio_executivo.md](reports/relatorio_executivo.md)
+- **EDA Estatística & Testes de Hipótese (2025):** [reports/eda_estatistica_2025.md](reports/eda_estatistica_2025.md)
+- **Monitoramento de Drift & PSI (2025):** [reports/monitoring_drift_2025.md](reports/monitoring_drift_2025.md)
+- **Setup SQL (Amazon Athena):** [docs/athena_setup.sql](docs/athena_setup.sql)
