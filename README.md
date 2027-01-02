@@ -1,6 +1,12 @@
 # Preditor de Risco de Atraso e Cancelamento de Voos no Brasil (ANAC — VRA)
 
-> *Nome comercial definitivo em definição — repositório inicial estruturado para execução em sprint de 72 horas.*
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Demonstração interativa do Dashboard Aviation Intelligence — ANAC VRA 2025" width="100%" />
+</p>
+
+<p align="center">
+  <em>Tour interativo: Visão Executiva &amp; filtros dinâmicos · Simulador de Risco pré-voo (30d rolling) · Forest Plots estatísticos (GLM/OLS IC 95%) · Monitoramento de Drift &amp; PSI</em>
+</p>
 
 Projeto ponta a ponta de Ciência de Dados e Modelagem Estatística utilizando dados públicos oficiais da **ANAC (Voo Regular Ativo — VRA)** para:
 1. Estimar a **duração esperada do atraso** (em minutos) via **Regressão Linear (OLS / GLM)**;
