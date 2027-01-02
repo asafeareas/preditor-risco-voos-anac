@@ -17,6 +17,7 @@ Uso:
 
 from __future__ import annotations
 
+import argparse
 import logging
 from pathlib import Path
 
@@ -28,6 +29,9 @@ from sklearn.metrics import (
     mean_absolute_error,
     roc_auc_score,
 )
+
+from src.config import DEFAULT_AWS_REGION
+from src.ingestion.vra_ingest import upload_to_s3
 
 logging.basicConfig(
     level=logging.INFO,
@@ -83,7 +87,11 @@ def classify_psi(psi_val: float) -> str:
     return "Crítico (Drift Severo)"
 
 
-def run_monitoring(predictions_path: Path = PREDICTIONS_PATH) -> Path:
+def run_monitoring(
+    predictions_path: Path = PREDICTIONS_PATH,
+    s3_bucket: str | None = None,
+    aws_region: str = DEFAULT_AWS_REGION,
+) -> Path:
     logger.info("Carregando previsões para monitoramento: %s", predictions_path)
     df = pd.read_parquet(predictions_path)
 
@@ -167,19 +175,35 @@ def run_monitoring(predictions_path: Path = PREDICTIONS_PATH) -> Path:
             f"{r['psi_taxa_risco_rota_30d']:.4f} | {r['psi_voos_origem_hora']:.4f} |"
         )
 
-    dec_row = mon_df.loc[mon_df["mes"] == 12].iloc[0]
+    peak_row = mon_df.loc[mon_df["taxa_real_pct"].idxmax()]
     lines += [
         "",
         "## 3. Diagnóstico Executivo de Drift",
-        f"- Em **dezembro de 2025** (alta temporada extrema, *Out-of-Time*), a taxa real de risco subiu para **{dec_row['taxa_real_pct']:.2f}%**, enquanto a probabilidade média prevista foi de **{dec_row['prob_media_lgbm_cal_pct']:.2f}%** (gap de **{dec_row['gap_calibracao_pp']:+.2f} p.p.**).",
-        f"- O PSI do score em dezembro atingiu **{dec_row['psi_prob_lgbm_cal']:.4f}** (*{dec_row['status_psi_score']}*), demonstrando a necessidade de **recalibração periódica (Platt/Isotonic)** e **retreino com janela deslizante** antes dos meses de pico (dezembro/janeiro/julho).",
+        f"- No mês de pico (**{peak_row['ano_mes']}**, *{peak_row['split']}*), a taxa real de risco subiu para **{peak_row['taxa_real_pct']:.2f}%**, enquanto a probabilidade média prevista foi de **{peak_row['prob_media_lgbm_cal_pct']:.2f}%** (gap de **{peak_row['gap_calibracao_pp']:+.2f} p.p.**).",
+        f"- O PSI do score em {peak_row['ano_mes']} atingiu **{peak_row['psi_prob_lgbm_cal']:.4f}** (*{peak_row['status_psi_score']}*), demonstrando a necessidade de **recalibração periódica (Platt/Isotonic)** e **retreino com janela deslizante** antes dos meses de pico (dezembro/janeiro/julho).",
     ]
 
     MONITORING_REPORT.parent.mkdir(parents=True, exist_ok=True)
     MONITORING_REPORT.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if s3_bucket:
+        upload_to_s3(
+            MONITORING_PARQUET,
+            s3_bucket,
+            f"gold/monitoring/{MONITORING_PARQUET.name}",
+            region_name=aws_region,
+        )
     logger.info("Monitoramento salvo em %s e %s", MONITORING_PARQUET, MONITORING_REPORT)
     return MONITORING_REPORT
 
 
 if __name__ == "__main__":
-    run_monitoring()
+    parser = argparse.ArgumentParser(description="Monitoramento mensal de drift e PSI.")
+    parser.add_argument("--predictions", default=str(PREDICTIONS_PATH))
+    parser.add_argument("--s3-bucket", default=None)
+    parser.add_argument("--aws-region", default=DEFAULT_AWS_REGION)
+    args = parser.parse_args()
+    run_monitoring(
+        predictions_path=Path(args.predictions),
+        s3_bucket=args.s3_bucket,
+        aws_region=args.aws_region,
+    )

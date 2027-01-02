@@ -24,10 +24,21 @@ Todos os atributos são estritamente conhecidos **antes da partida prevista**:
 ## 3. Resultados e Comparação de Modelos
 
 ### 3.1 Frente A — Regressão de Duração do Atraso (minutos)
-| Modelo | $R^2$ Ajustado (Treino) | Val MAE (min) | Val RMSE (min) | Test OOT MAE (min) | Test OOT RMSE (min) |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| **OLS Clássico (erros robustos HC3)** | 0.0288 | 11.76 | 26.61 | 16.58 | 33.38 |
-| **Log-OLS (`log1p(max(0, atraso))`) + Duan Smearing** | 0.0640 | **8.88** | **25.36** | **13.61** | **32.36** |
+
+**Alvo original (`y = atraso_partida_min`, incluindo partidas antecipadas):**
+| Modelo | $R^2$ Val | $R^2$ Test OOT | Val MAE (min) | Val RMSE (min) | Test OOT MAE (min) | Test OOT RMSE (min) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Baseline Constante (Média Treino `3,61m`)** | — | — | 12,89 | 26,96 | **16,15** | 34,20 |
+| **OLS Clássico (erros robustos HC3)** | `0,0255` | `0,0201` | **11,76** | **26,61** | 16,58 | **33,38** |
+
+**Alvo atraso positivo (`max(0, y)` — comparação justa no mesmo target):**
+| Modelo | $R^2$ Val | $R^2$ Test OOT | Val MAE (min) | Val RMSE (min) | Test OOT MAE (min) | Test OOT RMSE (min) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Baseline Constante (`7,77m`)** | — | — | 10,92 | 25,37 | 14,13 | 32,55 |
+| **OLS HC3 clipado em `0`** | `-0,0175` | `-0,0102` | **8,09** | 25,59 | **13,47** | 32,37 |
+| **Log-OLS (`log1p`) + Duan exato (`exp(z)·φ - 1`)** | **`0,0115`** | **`0,0042`** | 10,23 | **25,22** | 14,69 | **32,14** |
+
+> **Nota metodológica (auditoria C2):** o baixo $R^2$ OOT (~`2%` no OLS) reflete a natureza estocástica de atrasos de cauda longa sem dados meteorológicos ou de rotação de aeronave. O Log-OLS com Duan exato reduz o RMSE e corrige o viés de média em `max(0, y)`, enquanto o OLS clipado em `0` apresenta menor MAE.
 
 - **Principais efeitos estimados (OLS HC3, $p < 0.001$):**
   - Faixa horária (vs. Manhã): **Tarde (+2,25 min)**, **Noite (+2,07 min)**, **Madrugada (-2,30 min)**.
@@ -36,19 +47,23 @@ Todos os atributos são estritamente conhecidos **antes da partida prevista**:
   - Companhia (vs. `GLO`): `ACN` (+5,59 min), `AZU` (+1,15 min), `TAM` (+0,49 min).
 
 ### 3.2 Frente B — Classificação Probabilística (Atraso > 30m ou Cancelamento)
-| Modelo | Val ROC-AUC | Val PR-AUC | Val Brier | Val ECE | Test OOT ROC-AUC | Test OOT PR-AUC | Test OOT Brier | Test OOT ECE |
+
+**Protocolo estritamente fora da amostra (auditoria A3):** `train_fit` (Jan–Jul) ajusta o LightGBM, `early_stopping` (Ago) define o número de árvores, `cal_fit` (Set) ajusta os calibradores Platt/Isotonic, `cal_eval` (Out) avalia e seleciona o calibrador **fora da amostra**, e `test` (Nov–Dez) permanece intocado. A feature `mes` ordinal foi removida do LightGBM para evitar overfitting sazonal.
+
+| Modelo | Val OOS (Out) ROC-AUC | Val OOS PR-AUC | Val OOS Brier | Val OOS ECE | Test OOT ROC-AUC | Test OOT PR-AUC | Test OOT Brier | Test OOT ECE |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **GLM Binomial (Logística)** | 0.6355 | 0.1418 | 0.07050 | 0.00656 | **0.6447** | 0.1990 | 0.11469 | 0.03441 |
-| **LightGBM (sem calibração)** | 0.6511 | 0.1545 | 0.07013 | 0.01125 | 0.6320 | **0.2042** | 0.11563 | 0.04348 |
-| **LightGBM + Platt Scaling** | 0.6511 | 0.1545 | 0.06995 | 0.00187 | 0.6320 | 0.2042 | 0.11426 | 0.02648 |
-| **LightGBM + Isotonic (Selecionado)** | **0.6524** | 0.1510 | **0.06978** | **0.00000** | 0.6313 | 0.1983 | **0.11420** | **0.02426** |
+| **GLM Binomial (Logística)** | 0,6359 | 0,1580 | 0,07371 | 0,00689 | **0,6461** | 0,2009 | **0,11455** | **0,03382** |
+| **LightGBM (sem calibração)** | **0,6525** | **0,1612** | 0,07338 | 0,00601 | 0,6300 | **0,2015** | 0,11490 | 0,03477 |
+| **LightGBM + Platt Scaling (Selecionado OOS)** | **0,6525** | **0,1612** | **0,07336** | **0,00305** | 0,6300 | **0,2015** | 0,11555 | 0,04244 |
+| **LightGBM + Isotonic** | 0,6515 | 0,1530 | 0,07350 | 0,00379 | 0,6292 | 0,1949 | 0,11578 | 0,04358 |
 
 - **Principais Odds Ratios (GLM Binomial, $p < 0.001$):**
   - **Noite vs. Manhã:** `OR = 1.50` (IC 95%: `[1.46, 1.54]`) — 50% mais chance de atraso >30m ou cancelamento.
   - **Tarde vs. Manhã:** `OR = 1.38` (IC 95%: `[1.34, 1.41]`).
   - **Companhias (vs. `GLO`):** `ACN` (`OR = 2.17`), `AZU` (`OR = 1.33`), `TAM` (`OR = 1.27`).
   - **Fim de semana:** `OR = 0.69` (menor risco operacional).
-- **Impacto da Calibração:** a calibração isotônica ajustada em `val` reduziu o **ECE no teste OOT em 44%** (`0.04348 → 0.02426`) e entregou o menor **Brier Score** e **Log-Loss** em ambos os splits.
+  - **Alta Temporada:** `OR ajustado = 1.06` no GLM (Jan–Ago, controlado pelas taxas móveis 30d), versus `OR bruto anual = 1.54` na EDA univariada (puxado pelo choque de dezembro).
+- **Impacto da Calibração OOS:** avaliada estritamente fora da amostra (Outubro), a calibração **Platt Scaling** superou a regressão isotônica em Brier (`0,07336` vs `0,07350`), ECE (`0,00305` vs `0,00379`) e PR-AUC (`0,1612` vs `0,1530`), reduzindo o ECE de validação em ~49% sem sofrer overfitting de degraus. No teste OOT (Nov–Dez), o GLM Binomial mantém a maior discriminação global (`ROC-AUC = 0,6461`), enquanto o LightGBM+Platt lidera em `PR-AUC` (`0,2015`).
 
 ---
 

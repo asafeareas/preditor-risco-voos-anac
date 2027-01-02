@@ -14,13 +14,20 @@ from __future__ import annotations
 import argparse
 import io
 import logging
+import os
+import tempfile
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Any
 
 import pandas as pd
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from src.config import DEFAULT_AWS_REGION, validate_aws_region, validate_s3_bucket
 
 logging.basicConfig(
     level=logging.INFO,
@@ -177,39 +184,120 @@ def transform_to_silver(df_raw: pd.DataFrame, ym: YearMonth) -> pd.DataFrame:
     else:
         df["voo_cancelado"] = False
 
-    df["alvo_atraso_30m_ou_cancelado"] = (
-        df["voo_cancelado"] | (df["atraso_partida_min"].fillna(-9999) > 30.0)
-    ).astype("int8")
+    # Alvo anulável: voos não cancelados sem `atraso_partida_min` ficam como pd.NA
+    # em vez de serem forçados silenciosamente para 0 (previne distorção em queries S3/Athena).
+    atraso_gt_30 = df["atraso_partida_min"] > 30.0
+    sem_medicao = (~df["voo_cancelado"]) & df["atraso_partida_min"].isna()
+    alvo = pd.Series(
+        (df["voo_cancelado"] | atraso_gt_30.fillna(False)).astype("int8"),
+        index=df.index,
+        dtype="Int8",
+    )
+    alvo = alvo.mask(sem_medicao, pd.NA)
+    df["alvo_atraso_30m_ou_cancelado"] = alvo
 
     df["ano_referencia"] = ym.year
     df["mes_referencia"] = ym.month
     return df
 
 
-def download_vra_month(ym: YearMonth, timeout: int = 60) -> bytes | None:
-    """Tenta baixar o CSV mensal do VRA nas URLs oficiais da ANAC."""
+def _build_http_session() -> requests.Session:
+    """Cria sessão HTTP resiliente com retries e backoff exponencial."""
+    session = requests.Session()
+    retry = Retry(
+        total=3,
+        backoff_factor=1.5,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
+    """Grava arquivo de forma atômica via arquivo temporário + os.replace."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp_path, target_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _atomic_write_parquet(df: pd.DataFrame, target_path: Path) -> None:
+    """Persiste Parquet de forma atômica via arquivo temporário + os.replace."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".parquet.tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        df.to_parquet(tmp_path, index=False, compression="snappy")
+        os.replace(tmp_path, target_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def download_vra_month(
+    ym: YearMonth,
+    timeout: int = 60,
+    session: requests.Session | None = None,
+) -> bytes | None:
+    """Tenta baixar o CSV mensal do VRA nas URLs oficiais da ANAC com retry e validação de cabeçalho."""
     headers = {"User-Agent": "preditor-risco-voos-anac/0.1 (portfolio-data-science)"}
+    http = session or _build_http_session()
     for template in URL_TEMPLATES:
         url = template.format(year=ym.year, month=ym.month)
         try:
-            resp = requests.get(url, headers=headers, timeout=timeout)
-            if resp.status_code == 200 and len(resp.content) > 500:
-                logger.info("Download concluído (%s): %s (%.1f KB)", ym.label(), url, len(resp.content) / 1024)
-                return resp.content
-            logger.debug("URL indisponível (%s -> HTTP %s): %s", ym.label(), resp.status_code, url)
+            with http.get(url, headers=headers, timeout=timeout, stream=True) as resp:
+                if resp.status_code != 200:
+                    logger.debug("URL indisponível (%s -> HTTP %s): %s", ym.label(), resp.status_code, url)
+                    continue
+                chunks = [chunk for chunk in resp.iter_content(chunk_size=1024 * 256) if chunk]
+                content = b"".join(chunks)
+                sample = content[:4096].lower()
+                if len(content) > 500 and b";" in sample and b"<html" not in sample:
+                    logger.info("Download concluído (%s): %s (%.1f KB)", ym.label(), url, len(content) / 1024)
+                    return content
+                logger.warning("Resposta inválida recebida de %s (%d bytes).", url, len(content))
         except requests.RequestException as exc:
             logger.warning("Erro ao acessar %s: %s", url, exc)
     logger.warning("Arquivo VRA não encontrado para %s em nenhuma URL oficial.", ym.label())
     return None
 
 
-def upload_to_s3(local_path: Path, bucket: str, s3_key: str, region_name: str = "us-east-2") -> None:
-    """Envia um arquivo local para o Amazon S3 (usado quando a conta AWS estiver ativa)."""
-    import boto3  # Import tardio para permitir execução 100% local sem credenciais AWS
+def _create_s3_client(region_name: str = DEFAULT_AWS_REGION) -> Any:
+    """Cria cliente S3 reutilizável com timeouts e retries padrão."""
+    import boto3
+    from botocore.config import Config
 
-    s3 = boto3.client("s3", region_name=region_name)
-    s3.upload_file(str(local_path), bucket, s3_key)
-    logger.info("Upload S3 concluído: s3://%s/%s", bucket, s3_key)
+    clean_region = validate_aws_region(region_name)
+    cfg = Config(
+        retries={"max_attempts": 5, "mode": "standard"},
+        connect_timeout=10,
+        read_timeout=60,
+    )
+    return boto3.client("s3", region_name=clean_region, config=cfg)
+
+
+def upload_to_s3(
+    local_path: Path,
+    bucket: str,
+    s3_key: str,
+    region_name: str = DEFAULT_AWS_REGION,
+    s3_client: Any | None = None,
+) -> None:
+    """Envia um arquivo local para o Amazon S3 com validação e cliente reutilizável."""
+    clean_bucket = validate_s3_bucket(bucket)
+    client = s3_client or _create_s3_client(region_name=region_name)
+    client.upload_file(str(local_path), clean_bucket, s3_key)
+    logger.info("Upload S3 concluído: s3://%s/%s", clean_bucket, s3_key)
 
 
 def ingest_period(
@@ -217,11 +305,13 @@ def ingest_period(
     end: YearMonth,
     base_dir: Path = DEFAULT_BASE_DIR,
     s3_bucket: str | None = None,
-    aws_region: str = "us-east-2",
+    aws_region: str = DEFAULT_AWS_REGION,
     force: bool = False,
 ) -> list[Path]:
     """Executa a ingestão completa (raw CSV + silver Parquet particionado) para o período."""
     silver_paths: list[Path] = []
+    http_session = _build_http_session()
+    s3_client = _create_s3_client(region_name=aws_region) if s3_bucket else None
 
     for ym in iter_year_months(start, end):
         partition = f"ano={ym.year}/mes={ym.month:02d}"
@@ -229,31 +319,42 @@ def ingest_period(
         silver_path = base_dir / "silver" / partition / f"vra_{ym.year}_{ym.month:02d}.parquet"
 
         if silver_path.exists() and not force:
-            logger.info("Partição %s já existe em %s — pulando (use --force para reprocessar).", ym.label(), silver_path)
+            logger.info("Partição %s já existe localmente em %s.", ym.label(), silver_path)
             silver_paths.append(silver_path)
-            continue
-
-        if raw_path.exists() and not force:
-            logger.info("Lendo CSV raw em cache local: %s", raw_path)
-            raw_bytes = raw_path.read_bytes()
         else:
-            raw_bytes = download_vra_month(ym)
-            if raw_bytes is None:
-                continue
-            raw_path.parent.mkdir(parents=True, exist_ok=True)
-            raw_path.write_bytes(raw_bytes)
+            if raw_path.exists() and not force:
+                logger.info("Lendo CSV raw em cache local: %s", raw_path)
+                raw_bytes = raw_path.read_bytes()
+            else:
+                raw_bytes = download_vra_month(ym, session=http_session)
+                if raw_bytes is None:
+                    continue
+                _atomic_write_bytes(raw_path, raw_bytes)
 
-        df_raw = parse_vra_csv(raw_bytes)
-        df_silver = transform_to_silver(df_raw, ym)
+            df_raw = parse_vra_csv(raw_bytes)
+            df_silver = transform_to_silver(df_raw, ym)
 
-        silver_path.parent.mkdir(parents=True, exist_ok=True)
-        df_silver.to_parquet(silver_path, index=False, compression="snappy")
-        logger.info("Silver Parquet salvo: %s (%d linhas)", silver_path, len(df_silver))
-        silver_paths.append(silver_path)
+            _atomic_write_parquet(df_silver, silver_path)
+            logger.info("Silver Parquet salvo: %s (%d linhas)", silver_path, len(df_silver))
+            silver_paths.append(silver_path)
 
+        # Sincronização S3 executa mesmo quando a partição local já existia (corrige DE-04)
         if s3_bucket:
-            upload_to_s3(raw_path, s3_bucket, f"raw/{partition}/{raw_path.name}", region_name=aws_region)
-            upload_to_s3(silver_path, s3_bucket, f"silver/{partition}/{silver_path.name}", region_name=aws_region)
+            if raw_path.exists():
+                upload_to_s3(
+                    raw_path,
+                    s3_bucket,
+                    f"raw/{partition}/{raw_path.name}",
+                    region_name=aws_region,
+                    s3_client=s3_client,
+                )
+            upload_to_s3(
+                silver_path,
+                s3_bucket,
+                f"silver/{partition}/{silver_path.name}",
+                region_name=aws_region,
+                s3_client=s3_client,
+            )
 
     return silver_paths
 
@@ -266,7 +367,11 @@ def build_cli() -> argparse.ArgumentParser:
     parser.add_argument("--end", required=True, help="Mês final no formato YYYY-MM (ex.: 2025-12)")
     parser.add_argument("--base-dir", default="data", help="Diretório base local (padrão: data)")
     parser.add_argument("--s3-bucket", default=None, help="Bucket AWS S3 opcional para upload automático")
-    parser.add_argument("--aws-region", default="us-east-2", help="Região AWS do bucket S3 (padrão: us-east-2)")
+    parser.add_argument(
+        "--aws-region",
+        default=DEFAULT_AWS_REGION,
+        help=f"Região AWS do bucket S3 (padrão: {DEFAULT_AWS_REGION})",
+    )
     parser.add_argument("--force", action="store_true", help="Rebaixa e reprocessa partições já existentes")
     return parser
 

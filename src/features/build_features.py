@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import logging
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
@@ -22,6 +22,12 @@ import holidays
 import numpy as np
 import pandas as pd
 
+from src.config import (
+    DEFAULT_AWS_REGION,
+    DEFAULT_TRAIN_END,
+    DEFAULT_VAL_END,
+    validate_parquet_glob,
+)
 from src.ingestion.vra_ingest import upload_to_s3
 from src.query_s3 import connect_duckdb_s3
 
@@ -33,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 SILVER_GLOB = "data/silver/ano=*/mes=*/*.parquet"
 GOLD_PATH = Path("data/gold/features_voos_2025.parquet")
+FEATURE_STORE_DIR = Path("data/gold/feature_store")
+MIN_ROUTE_REALIZED_FLIGHTS = 30
 
 # Principais hubs domésticos do Brasil (códigos ICAO)
 MAIN_HUBS = frozenset(
@@ -77,12 +85,16 @@ FEATURE_COLS_CATEGORICAL = [
 ]
 
 
-def _extract_base_and_rolling_features(silver_glob: str, aws_region: str = "us-east-1") -> pd.DataFrame:
+def _extract_base_and_rolling_features(
+    silver_glob: str,
+    aws_region: str = DEFAULT_AWS_REGION,
+) -> pd.DataFrame:
     """Usa DuckDB para extrair voos domésticos e calcular agregações móveis de 30 dias
     estritamente anteriores (`INTERVAL 30 DAYS PRECEDING` até `INTERVAL 1 DAY PRECEDING`).
     Aceita caminho local ou URI `s3://...`.
     """
-    con = connect_duckdb_s3(region=aws_region) if silver_glob.startswith("s3://") else duckdb.connect()
+    clean_glob = validate_parquet_glob(silver_glob)
+    con = connect_duckdb_s3(region=aws_region) if clean_glob.startswith("s3://") else duckdb.connect()
     query = f"""
     WITH base AS (
         SELECT
@@ -110,7 +122,7 @@ def _extract_base_and_rolling_features(silver_glob: str, aws_region: str = "us-e
             END AS atraso_partida_min_clean,
             voo_cancelado,
             alvo_atraso_30m_ou_cancelado::INT AS alvo_risco
-        FROM read_parquet('{silver_glob}', hive_partitioning = true)
+        FROM read_parquet('{clean_glob}', hive_partitioning = true)
         WHERE codigo_tipo_linha = 'N'
           AND partida_prevista IS NOT NULL
           AND icao_empresa IS NOT NULL
@@ -247,13 +259,19 @@ def _extract_base_and_rolling_features(silver_glob: str, aws_region: str = "us-e
        AND b.data_partida = rr.data_partida
     ORDER BY b.partida_prevista
     """
-    df = con.execute(query).df()
-    con.close()
+    try:
+        df = con.execute(query).df()
+    finally:
+        con.close()
     return df
 
 
-def enrich_calendar_and_split(df: pd.DataFrame) -> pd.DataFrame:
-    """Adiciona calendário brasileiro, flags de hub, faixa horária e split temporal."""
+def enrich_calendar_and_split(
+    df: pd.DataFrame,
+    train_end: date = DEFAULT_TRAIN_END,
+    val_end: date = DEFAULT_VAL_END,
+) -> pd.DataFrame:
+    """Adiciona calendário brasileiro, flags de hub, faixa horária e split temporal por data explícita."""
     out = df.copy()
 
     out["faixa_horaria"] = pd.cut(
@@ -267,39 +285,124 @@ def enrich_calendar_and_split(df: pd.DataFrame) -> pd.DataFrame:
     out["hub_origem"] = out["icao_origem"].isin(MAIN_HUBS).astype("int8")
     out["hub_destino"] = out["icao_destino"].isin(MAIN_HUBS).astype("int8")
 
-    years = sorted(out["ano"].dropna().unique().astype(int).tolist())
+    datas_ts = pd.to_datetime(out["data_partida"])
+    datas = datas_ts.dt.date
+    years = sorted(set(datas_ts.dt.year.dropna().astype(int).tolist()))
     br_holidays = set(holidays.Brazil(years=years).keys())
     vesperas = {d - timedelta(days=1) for d in br_holidays} | {
         d + timedelta(days=1) for d in br_holidays
     }
 
-    datas = pd.to_datetime(out["data_partida"]).dt.date
     out["feriado"] = datas.isin(br_holidays).astype("int8")
     out["vespera_feriado"] = (datas.isin(vesperas) & (~datas.isin(br_holidays))).astype("int8")
 
-    # Split estritamente temporal (Jan-Ago treino, Set-Out validação/calibração, Nov-Dez teste OOT)
+    # Split estritamente temporal por data explícita (seguro para histórico multi-ano)
     out["split"] = np.where(
-        out["mes"] <= 8,
+        datas <= train_end,
         "train",
-        np.where(out["mes"] <= 10, "val", "test"),
+        np.where(datas <= val_end, "val", "test"),
     )
     return out
+
+
+def build_online_feature_store(
+    df: pd.DataFrame,
+    output_dir: Path = FEATURE_STORE_DIR,
+    min_route_realized: int = MIN_ROUTE_REALIZED_FLIGHTS,
+) -> dict[str, Path]:
+    """Materializa tabelas compactas de features móveis de 30 dias (estritamente passadas)
+    e perfil horário de congestionamento para inferência online com paridade treino-serviço.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    work = df.copy()
+    work["data_partida"] = pd.to_datetime(work["data_partida"]).dt.normalize()
+
+    emp_30d = (
+        work.groupby(["icao_empresa", "data_partida"], as_index=False)
+        .agg(
+            taxa_risco_empresa_30d=("taxa_risco_empresa_30d", "first"),
+            atraso_medio_empresa_30d=("atraso_medio_empresa_30d", "first"),
+        )
+        .sort_values(["icao_empresa", "data_partida"])
+    )
+
+    orig_30d = (
+        work.groupby(["icao_origem", "data_partida"], as_index=False)
+        .agg(
+            taxa_risco_origem_30d=("taxa_risco_origem_30d", "first"),
+            atraso_medio_origem_30d=("atraso_medio_origem_30d", "first"),
+            vol_voos_origem_30d=("vol_voos_origem_30d", "first"),
+        )
+        .sort_values(["icao_origem", "data_partida"])
+    )
+
+    # Filtra rotas com volume mínimo de voos realizados para evitar estatísticas ruidosas/NaN
+    route_counts = (
+        work.groupby("rota", as_index=False)
+        .agg(
+            voos_total=("alvo_risco", "size"),
+            voos_realizados=("alvo_atraso_min", lambda s: int(s.notna().sum())),
+            duracao_media_min=("duracao_prevista_min", "mean"),
+        )
+    )
+    valid_routes = route_counts.loc[route_counts["voos_realizados"] >= min_route_realized].copy()
+
+    rota_30d = (
+        work.loc[work["rota"].isin(valid_routes["rota"])]
+        .groupby(["rota", "data_partida"], as_index=False)
+        .agg(
+            taxa_risco_rota_30d=("taxa_risco_rota_30d", "first"),
+            atraso_medio_rota_30d=("atraso_medio_rota_30d", "first"),
+        )
+        .merge(valid_routes[["rota", "voos_realizados", "duracao_media_min"]], on="rota", how="left")
+        .sort_values(["rota", "data_partida"])
+    )
+
+    origem_hora = (
+        work.groupby(["icao_origem", "hora_partida"], as_index=False)
+        .agg(voos_origem_hora=("voos_origem_hora", "mean"))
+        .sort_values(["icao_origem", "hora_partida"])
+    )
+
+    paths = {
+        "empresa_30d": output_dir / "empresa_30d.parquet",
+        "origem_30d": output_dir / "origem_30d.parquet",
+        "rota_30d": output_dir / "rota_30d.parquet",
+        "origem_hora": output_dir / "origem_hora.parquet",
+    }
+    emp_30d.to_parquet(paths["empresa_30d"], index=False, compression="snappy")
+    orig_30d.to_parquet(paths["origem_30d"], index=False, compression="snappy")
+    rota_30d.to_parquet(paths["rota_30d"], index=False, compression="snappy")
+    origem_hora.to_parquet(paths["origem_hora"], index=False, compression="snappy")
+
+    logger.info(
+        "Online Feature Store salvo em %s (empresas=%d, origens=%d, rotas_validas=%d, origem_hora=%d)",
+        output_dir,
+        emp_30d["icao_empresa"].nunique(),
+        orig_30d["icao_origem"].nunique(),
+        rota_30d["rota"].nunique(),
+        len(origem_hora),
+    )
+    return paths
 
 
 def build_gold_dataset(
     silver_glob: str = SILVER_GLOB,
     output_path: Path = GOLD_PATH,
     s3_bucket: str | None = None,
-    aws_region: str = "us-east-1",
+    aws_region: str = DEFAULT_AWS_REGION,
+    train_end: date = DEFAULT_TRAIN_END,
+    val_end: date = DEFAULT_VAL_END,
 ) -> Path:
     """Executa o pipeline silver -> gold e salva Parquet pronto para modelagem."""
     logger.info("Lendo camada silver (%s) e calculando janelas móveis de 30 dias sem leakage...", silver_glob)
     df = _extract_base_and_rolling_features(silver_glob, aws_region=aws_region)
     logger.info("Enriquecendo com calendário BR, hubs e split temporal (%d voos)...", len(df))
-    df = enrich_calendar_and_split(df)
+    df = enrich_calendar_and_split(df, train_end=train_end, val_end=val_end)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(output_path, index=False, compression="snappy")
+    build_online_feature_store(df, output_dir=output_path.parent / "feature_store")
 
     split_counts = df["split"].value_counts().to_dict()
     logger.info(
@@ -321,7 +424,9 @@ def main() -> None:
     parser.add_argument("--silver-glob", default=SILVER_GLOB)
     parser.add_argument("--output", default=str(GOLD_PATH))
     parser.add_argument("--s3-bucket", default=None)
-    parser.add_argument("--aws-region", default="us-east-1")
+    parser.add_argument("--aws-region", default=DEFAULT_AWS_REGION)
+    parser.add_argument("--train-end", default=DEFAULT_TRAIN_END.isoformat())
+    parser.add_argument("--val-end", default=DEFAULT_VAL_END.isoformat())
     args = parser.parse_args()
 
     build_gold_dataset(
@@ -329,6 +434,8 @@ def main() -> None:
         output_path=Path(args.output),
         s3_bucket=args.s3_bucket,
         aws_region=args.aws_region,
+        train_end=date.fromisoformat(args.train_end),
+        val_end=date.fromisoformat(args.val_end),
     )
 
 

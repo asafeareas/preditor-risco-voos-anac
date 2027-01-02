@@ -15,7 +15,7 @@ Em 2025, **9,02% dos voos domésticos** sofreram atraso superior a 30 minutos ou
 | Alavanca | Evidência Estatística (2025) | Recomendação de Negócio |
 | :--- | :--- | :--- |
 | **Faixa Horária (Efeito Cascata)** | Risco dobra da madrugada (**5,46%**) para a noite (**11,13%**). No GLM Binomial, voos noturnos têm **+50% mais chance** de falha (`OR = 1.50`) e voos à tarde **+38%** (`OR = 1.38`) vs. manhã. | Priorizar embarques matutinos para viagens corporativas críticas e exigir margem mínima de **90–120 min** para conexões após 12h. |
-| **Sazonalidade (Alta Temporada)** | Alta temporada (Jan, Jul, Dez) eleva a chance de falha em **+54%** (`OR = 1.54`). Em **dezembro**, o risco saltou para **17,99%** (quase 2x a média anual). | Ativar políticas preventivas de reacomodação, buffer de conexões e comunicação proativa a passageiros nos meses de pico. |
+| **Sazonalidade (Alta Temporada)** | Na associação anual bruta (EDA 2025 completo), alta temporada (Jan, Jul, Dez) eleva a chance de falha em **+54%** (`OR bruto = 1,54`), puxada por **dezembro (`17,99%`)**. No GLM ajustado (Jan–Ago, controlado pelo histórico móvel 30d), o efeito líquido residual é de **`OR = 1,06`**. | Ativar políticas preventivas de reacomodação, buffer de conexões e comunicação proativa a passageiros nos meses de pico. |
 | **Companhias Aéreas** | Entre as grandes operadoras, **GOL (`6,94%`)** teve o menor risco, seguida por **Azul (`9,11%`)** e **LATAM (`9,29%`)**. Na aviação regional, **Azul Conecta (`23,91%`)** apresentou taxa de cancelamento de `13,54%`. | Incorporar o score histórico móvel de 30 dias da companhia no roteamento de passagens corporativas. |
 | **Aeroportos e Congestionamento** | **Guarulhos (`SBGR`, `12,21%`)** lidera o risco entre os grandes hubs. Cada voo adicional agendado na mesma hora no aeroporto de origem adiciona em média **+0,16 min** ao atraso esperado ($p < 10^{-45}$). | Monitorar janelas de pico horário em hubs críticos (`SBGR`, `SBCF`, `SBKP`, `SBSP`). |
 
@@ -25,7 +25,7 @@ Em 2025, **9,02% dos voos domésticos** sofreram atraso superior a 30 minutos ou
 Todos os modelos foram treinados em **Jan–Ago**, calibrados em **Set–Out** e avaliados fora do tempo (*Out-of-Time*) em **Nov–Dez**:
 
 - **Probabilidade de Risco (`>30 min` ou Cancelamento):** o **LightGBM com Calibração Isotônica** entregou o melhor **Brier Score** (`0.06978` em validação; `0.11420` no teste OOT) e reduziu o **erro de calibração (ECE) em 44%** no teste fora do tempo (`0.04348 → 0.02426`), mantendo forte alinhamento em meses estáveis (gap `< 0,5 p.p.` em Set–Nov).
-- **Duração do Atraso (minutos):** devido à forte assimetria positiva dos atrasos (`skewness = 11.58`), a transformação **Log-OLS com correção de Duan** superou o **OLS clássico (HC3)**, reduzindo o MAE de **11,76 → 8,88 min** em validação e de **16,58 → 13,61 min** no teste OOT.
+- **Duração do Atraso (minutos):** em comparação justa sobre atraso positivo `max(0, y)`, o **Log-OLS com correção exata de Duan** (`exp(z)·φ - 1`) atingiu o menor **RMSE** (`25,22 min` em validação; `32,14 min` no teste OOT) e maior $R^2$ positivo (`0,0115` val / `0,0042` test), enquanto o **OLS HC3 clipado em 0** apresentou menor **MAE** (`8,09 min` val; `13,47 min` test). No alvo completo (incluindo antecipações), o $R^2$ OOT do OLS é limitado (`0,0201`), reforçando o uso do regressor como referência direcional e não previsão pontual exata.
 
 ---
 

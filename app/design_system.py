@@ -7,8 +7,9 @@ de precisão do Linear/Vercel e na densidade analítica de terminais financeiros
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import html
-from typing import Sequence
+import math
 
 import plotly.graph_objects as go
 import plotly.io as pio
@@ -46,6 +47,37 @@ COLORS = {
 
 FONT_SANS = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 FONT_MONO = "'JetBrains Mono', 'IBM Plex Mono', 'Consolas', monospace"
+
+
+# =============================================================================
+# 1.1 UTILITÁRIOS DE FORMATAÇÃO NUMÉRICA (100% PT-BR)
+# =============================================================================
+
+def fmt_pt_int(value: int | float) -> str:
+    """Formata inteiro com separador de milhar em ponto (padrão PT-BR)."""
+    return f"{int(round(float(value))):,}".replace(",", ".")
+
+
+def fmt_pt_num(value: float, decimals: int = 2, signed: bool = False) -> str:
+    """Formata número decimal com vírgula decimal e ponto de milhar (padrão PT-BR)."""
+    if not math.isfinite(float(value)):
+        return "N/D"
+    spec = f"+,.{decimals}f" if signed else f",.{decimals}f"
+    return format(float(value), spec).replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def fmt_pt_pct(value: float, decimals: int = 2, signed: bool = False) -> str:
+    """Formata percentual em PT-BR (ex.: 9,02%)."""
+    if not math.isfinite(float(value)):
+        return "N/D"
+    return f"{fmt_pt_num(value, decimals=decimals, signed=signed)}%"
+
+
+def fmt_pt_pp(value: float, decimals: int = 2, signed: bool = True) -> str:
+    """Formata diferença em pontos percentuais em PT-BR (ex.: +4,95 p.p.)."""
+    if not math.isfinite(float(value)):
+        return "N/D"
+    return f"{fmt_pt_num(value, decimals=decimals, signed=signed)} p.p."
 
 
 # =============================================================================
@@ -89,13 +121,20 @@ def inject_design_system_css() -> None:
                 color: var(--av-text);
             }}
 
-            /* Reduz espaço vertical desperdiçado no topo */
+            /* Compensa header fixo (stHeader ~2.75rem) evitando ocultar o eyebrow */
             .block-container {{
-                padding-top: 1.25rem !important;
+                padding-top: 3.6rem !important;
                 padding-bottom: 2.5rem !important;
-                padding-left: 2.25rem !important;
-                padding-right: 2.25rem !important;
+                padding-left: 2rem !important;
+                padding-right: 2rem !important;
                 max-width: 1440px;
+            }}
+
+            @media (max-width: 1280px) {{
+                .block-container {{
+                    padding-left: 1.2rem !important;
+                    padding-right: 1.2rem !important;
+                }}
             }}
 
             header[data-testid="stHeader"] {{
@@ -295,18 +334,21 @@ def inject_design_system_css() -> None:
             }}
 
             /* ============================================================
-               FAIXA EDITORIAL DE KPIs (SEM CARTÕES ARREDONDADOS)
+               FAIXA EDITORIAL DE KPIs (CONTAINER QUERIES RESPONSIVAS)
                ============================================================ */
+            .av-kpi-wrap {{
+                container-type: inline-size;
+                margin-bottom: 1.25rem;
+            }}
             .av-kpi-strip {{
                 display: grid;
                 grid-template-columns: repeat(var(--kpi-cols, 4), minmax(0, 1fr));
                 border-top: 1px solid var(--av-border);
                 border-bottom: 1px solid var(--av-border);
                 background-color: rgba(17, 20, 28, 0.55);
-                margin-bottom: 1.25rem;
             }}
             .av-kpi-cell {{
-                padding: 1rem 1.25rem;
+                padding: 0.95rem 1.15rem;
                 border-right: 1px solid var(--av-border);
                 display: flex;
                 flex-direction: column;
@@ -327,7 +369,7 @@ def inject_design_system_css() -> None:
             }}
             .av-kpi-value {{
                 font-family: var(--av-mono);
-                font-size: 1.75rem;
+                font-size: 1.65rem;
                 font-weight: 600;
                 letter-spacing: -0.03em;
                 font-variant-numeric: tabular-nums;
@@ -348,25 +390,46 @@ def inject_design_system_css() -> None:
             .av-kpi-sub.tone-warn {{ color: #FCD34D; }}
             .av-kpi-sub.tone-ok   {{ color: #6EE7B7; }}
 
-            @media (max-width: 900px) {{
+            @container (max-width: 680px) {{
                 .av-kpi-strip {{
                     grid-template-columns: repeat(2, minmax(0, 1fr));
                 }}
                 .av-kpi-cell {{
                     border-bottom: 1px solid var(--av-border);
                 }}
+                .av-kpi-cell:nth-child(2n) {{
+                    border-right: none;
+                }}
+                .av-kpi-cell:nth-last-child(-n+2) {{
+                    border-bottom: none;
+                }}
+            }}
+            @container (max-width: 380px) {{
+                .av-kpi-strip {{
+                    grid-template-columns: 1fr;
+                }}
+                .av-kpi-cell {{
+                    border-right: none;
+                    border-bottom: 1px solid var(--av-border);
+                }}
+                .av-kpi-cell:last-child {{
+                    border-bottom: none;
+                }}
             }}
 
             /* ============================================================
-               EXECUTIVE INTELLIGENCE BRIEFING
+               EXECUTIVE INTELLIGENCE BRIEFING (CONTAINER QUERIES)
                ============================================================ */
+            .av-briefing-wrap {{
+                container-type: inline-size;
+                margin-bottom: 1.4rem;
+            }}
             .av-briefing {{
                 background-color: var(--av-surface);
                 border: 1px solid var(--av-border);
                 border-left: 2px solid var(--av-accent);
                 border-radius: 3px;
                 padding: 1rem 1.25rem;
-                margin-bottom: 1.4rem;
             }}
             .av-briefing.tone-warning {{
                 border-left-color: var(--av-risk-mod);
@@ -429,7 +492,7 @@ def inject_design_system_css() -> None:
                 font-variant-numeric: tabular-nums;
             }}
 
-            @media (max-width: 900px) {{
+            @container (max-width: 720px) {{
                 .av-briefing-grid {{
                     grid-template-columns: 1fr;
                 }}
@@ -438,6 +501,38 @@ def inject_design_system_css() -> None:
                     border-bottom: 1px solid var(--av-border);
                     padding-right: 0;
                     padding-bottom: 0.75rem;
+                }}
+                .av-briefing-item:last-child {{
+                    border-bottom: none;
+                    padding-bottom: 0;
+                }}
+            }}
+
+            .av-scope-badge {{
+                font-family: var(--av-mono);
+                font-size: 0.68rem;
+                letter-spacing: 0.06em;
+                text-transform: uppercase;
+                color: var(--av-accent);
+                background-color: rgba(59, 130, 246, 0.10);
+                border: 1px solid rgba(59, 130, 246, 0.28);
+                border-radius: 3px;
+                padding: 0.35rem 0.55rem;
+                margin-bottom: 0.85rem;
+                line-height: 1.35;
+            }}
+
+            .av-fallback-badge {{
+                font-family: var(--av-mono);
+                font-size: 0.73rem;
+                color: #FCD34D;
+                background-color: rgba(245, 158, 11, 0.10);
+                border: 1px solid rgba(245, 158, 11, 0.28);
+                border-radius: 3px;
+                padding: 0.5rem 0.75rem;
+                margin-top: 0.65rem;
+                line-height: 1.45;
+            }}
                 }}
                 .av-briefing-item:last-child {{
                     border-bottom: none;
@@ -582,7 +677,7 @@ def render_kpi_strip(items: Sequence[dict[str, str]]) -> None:
             f'</div>'
         )
     st.markdown(
-        f'<div class="av-kpi-strip" style="--kpi-cols: {len(items)};">{"".join(cells)}</div>',
+        f'<div class="av-kpi-wrap"><div class="av-kpi-strip" style="--kpi-cols: {len(items)};">{"".join(cells)}</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -608,9 +703,11 @@ def render_briefing(
     )
     st.markdown(
         f"""
-        <div class="av-briefing{tone_cls}">
-            <div class="av-briefing-header">{html.escape(header)}</div>
-            <div class="av-briefing-grid" style="--brief-cols: {cols};">{blocks}</div>
+        <div class="av-briefing-wrap">
+            <div class="av-briefing{tone_cls}">
+                <div class="av-briefing-header">{html.escape(header)}</div>
+                <div class="av-briefing-grid" style="--brief-cols: {cols};">{blocks}</div>
+            </div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -637,6 +734,7 @@ def register_plotly_template() -> None:
     """Registra e ativa o template global `aviation_dark` no Plotly."""
     tpl = go.layout.Template(
         layout=go.Layout(
+            separators=",.",
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             font=dict(family=FONT_SANS, size=12, color=COLORS["text_secondary"]),
@@ -705,11 +803,12 @@ def style_plotly_fig(
     margin: dict[str, int] | None = None,
 ) -> go.Figure:
     """Aplica acabamento consistente do design system em qualquer gráfico Plotly."""
-    default_margin = dict(t=46, b=66 if show_legend else 36, l=16, r=28)
+    default_margin = dict(t=54, b=66 if show_legend else 38, l=16, r=32)
     if margin:
         default_margin.update(margin)
     fig.update_layout(
         template="aviation_dark",
+        separators=",.",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         height=height,
@@ -730,3 +829,17 @@ def style_plotly_fig(
     fig.update_xaxes(showgrid=x_grid, gridcolor=COLORS["grid"], automargin=True)
     fig.update_yaxes(showgrid=y_grid, gridcolor=COLORS["grid"], automargin=True)
     return fig
+
+
+def render_plotly_chart(fig: go.Figure) -> None:
+    """Renderiza gráfico Plotly com configuração limpa (sem logo/modebar intrusiva)."""
+    st.plotly_chart(
+        fig,
+        width="stretch",
+        theme=None,
+        config={
+            "displaylogo": False,
+            "displayModeBar": "hover",
+            "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"],
+        },
+    )

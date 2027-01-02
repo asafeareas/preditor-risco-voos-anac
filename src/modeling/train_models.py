@@ -19,11 +19,12 @@ Uso:
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import logging
 from pathlib import Path
 
-import joblib
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
@@ -35,10 +36,14 @@ from sklearn.metrics import (
     brier_score_loss,
     log_loss,
     mean_absolute_error,
+    r2_score,
     roc_auc_score,
     root_mean_squared_error,
 )
 from statsmodels.stats.outliers_influence import variance_inflation_factor
+
+from src.config import DEFAULT_AWS_REGION
+from src.ingestion.vra_ingest import upload_to_s3
 
 logging.basicConfig(
     level=logging.INFO,
@@ -71,10 +76,12 @@ STAT_NUMERIC_COLS = [
 ]
 
 # Features completas para LightGBM
+# Nota (auditoria A3/DS-04): `mes` ordinal foi removido para evitar overfitting temporal
+# quando o treino cobre apenas um ciclo anual parcial (Jan–Ago), onde meses OOT (Nov–Dez)
+# cairiam na folha terminal de agosto.
 LGBM_NUMERIC_COLS = [
     "hora_partida",
     "dia_semana",
-    "mes",
     "fim_de_semana",
     "alta_temporada",
     "feriado",
@@ -174,41 +181,84 @@ def fit_frente_a_regression(df: pd.DataFrame) -> tuple[dict, pd.DataFrame, pd.Da
         }
     )
 
-    pred_ols_val = ols_fit.predict(X_val)
-    pred_ols_test = ols_fit.predict(X_test)
+    pred_ols_val = ols_fit.predict(X_val).to_numpy()
+    pred_ols_test = ols_fit.predict(X_test).to_numpy()
 
-    # Modelo 2: Log-OLS sobre atraso positivo log1p(max(0, atraso)) + Duan smearing
-    logger.info("Frente A — Treinando Log-OLS (log1p(max(0, atraso))) + correção de Duan...")
+    # Baseline constante (média do treino) no target original `y`
+    mean_y_train = float(np.mean(y_train.to_numpy()))
+    pred_const_val = np.full(len(y_val), mean_y_train, dtype=float)
+    pred_const_test = np.full(len(y_test), mean_y_train, dtype=float)
+
+    # Target positivo `max(0, y)` para comparação justa entre todos os regressores
     y_train_pos = np.maximum(0.0, y_train.to_numpy())
+    y_val_pos = np.maximum(0.0, y_val.to_numpy())
+    y_test_pos = np.maximum(0.0, y_test.to_numpy())
+
+    mean_y_train_pos = float(np.mean(y_train_pos))
+    pred_const_pos_val = np.full(len(y_val_pos), mean_y_train_pos, dtype=float)
+    pred_const_pos_test = np.full(len(y_test_pos), mean_y_train_pos, dtype=float)
+
+    pred_ols_val_pos = np.maximum(0.0, pred_ols_val)
+    pred_ols_test_pos = np.maximum(0.0, pred_ols_test)
+
+    # Modelo 2: Log-OLS sobre atraso positivo log1p(max(0, atraso)) + correção de Duan exata
+    # Para z = log(1 + y), a retransformação não-viesada é E[y|x] = exp(z_hat) * E[exp(e)] - 1
+    logger.info("Frente A — Treinando Log-OLS (log1p(max(0, atraso))) + correção de Duan exata...")
     y_train_log = np.log1p(y_train_pos)
     log_ols_fit = sm.OLS(y_train_log, X_train).fit(cov_type="HC3")
 
     resid_log = y_train_log - log_ols_fit.predict(X_train).to_numpy()
     duan_smearing = float(np.mean(np.exp(resid_log)))
 
-    pred_log_val = np.maximum(0.0, np.expm1(log_ols_fit.predict(X_val).to_numpy()) * duan_smearing)
-    pred_log_test = np.maximum(0.0, np.expm1(log_ols_fit.predict(X_test).to_numpy()) * duan_smearing)
+    pred_log_val = np.maximum(0.0, np.exp(log_ols_fit.predict(X_val).to_numpy()) * duan_smearing - 1.0)
+    pred_log_test = np.maximum(0.0, np.exp(log_ols_fit.predict(X_test).to_numpy()) * duan_smearing - 1.0)
 
     # Previsão OLS para todos os voos do dataset (para uso no app e monitoramento)
     X_full_all = build_stat_design_matrix(df)
     pred_ols_all = pd.Series(ols_fit.predict(X_full_all), index=df.index, name="pred_atraso_min_ols")
 
     metrics = {
+        "baseline_const_y": {
+            "train_mean_min": round(mean_y_train, 3),
+            "val_mae": round(float(mean_absolute_error(y_val, pred_const_val)), 3),
+            "val_rmse": round(float(root_mean_squared_error(y_val, pred_const_val)), 3),
+            "test_mae": round(float(mean_absolute_error(y_test, pred_const_test)), 3),
+            "test_rmse": round(float(root_mean_squared_error(y_test, pred_const_test)), 3),
+        },
         "ols_hc3": {
             "r2_adj_train": round(float(ols_fit.rsquared_adj), 5),
+            "val_r2": round(float(r2_score(y_val, pred_ols_val)), 5),
+            "test_r2": round(float(r2_score(y_test, pred_ols_test)), 5),
             "val_mae": round(float(mean_absolute_error(y_val, pred_ols_val)), 3),
             "val_rmse": round(float(root_mean_squared_error(y_val, pred_ols_val)), 3),
             "test_mae": round(float(mean_absolute_error(y_test, pred_ols_test)), 3),
             "test_rmse": round(float(root_mean_squared_error(y_test, pred_ols_test)), 3),
             "max_vif": round(float(vif_df["vif"].max()), 3),
         },
+        "baseline_const_pos": {
+            "train_mean_pos_min": round(mean_y_train_pos, 3),
+            "val_mae_pos": round(float(mean_absolute_error(y_val_pos, pred_const_pos_val)), 3),
+            "val_rmse_pos": round(float(root_mean_squared_error(y_val_pos, pred_const_pos_val)), 3),
+            "test_mae_pos": round(float(mean_absolute_error(y_test_pos, pred_const_pos_test)), 3),
+            "test_rmse_pos": round(float(root_mean_squared_error(y_test_pos, pred_const_pos_test)), 3),
+        },
+        "ols_hc3_clipped_pos": {
+            "val_r2_pos": round(float(r2_score(y_val_pos, pred_ols_val_pos)), 5),
+            "test_r2_pos": round(float(r2_score(y_test_pos, pred_ols_test_pos)), 5),
+            "val_mae_pos": round(float(mean_absolute_error(y_val_pos, pred_ols_val_pos)), 3),
+            "val_rmse_pos": round(float(root_mean_squared_error(y_val_pos, pred_ols_val_pos)), 3),
+            "test_mae_pos": round(float(mean_absolute_error(y_test_pos, pred_ols_test_pos)), 3),
+            "test_rmse_pos": round(float(root_mean_squared_error(y_test_pos, pred_ols_test_pos)), 3),
+        },
         "log_ols_duan": {
             "r2_adj_train_log": round(float(log_ols_fit.rsquared_adj), 5),
             "duan_smearing_factor": round(duan_smearing, 4),
-            "val_mae_pos": round(float(mean_absolute_error(np.maximum(0.0, y_val), pred_log_val)), 3),
-            "val_rmse_pos": round(float(root_mean_squared_error(np.maximum(0.0, y_val), pred_log_val)), 3),
-            "test_mae_pos": round(float(mean_absolute_error(np.maximum(0.0, y_test), pred_log_test)), 3),
-            "test_rmse_pos": round(float(root_mean_squared_error(np.maximum(0.0, y_test), pred_log_test)), 3),
+            "val_r2_pos": round(float(r2_score(y_val_pos, pred_log_val)), 5),
+            "test_r2_pos": round(float(r2_score(y_test_pos, pred_log_test)), 5),
+            "val_mae_pos": round(float(mean_absolute_error(y_val_pos, pred_log_val)), 3),
+            "val_rmse_pos": round(float(root_mean_squared_error(y_val_pos, pred_log_val)), 3),
+            "test_mae_pos": round(float(mean_absolute_error(y_test_pos, pred_log_test)), 3),
+            "test_rmse_pos": round(float(root_mean_squared_error(y_test_pos, pred_log_test)), 3),
         },
     }
 
@@ -272,13 +322,25 @@ def fit_frente_b_classification(
     p_glm_val = p_glm_all[val_mask]
     p_glm_test = p_glm_all[test_mask]
 
-    # 2. LightGBM
-    logger.info("Frente B — Treinando LightGBM desafiante...")
+    # 2. LightGBM — separação rigorosa de splits (corrige DS-03 e DS-04):
+    #    - train_fit:  Jan–Jul (mes <= 7) -> ajuste das árvores
+    #    - es_val:     Ago (mes == 8)     -> early stopping
+    #    - cal_fit:    Set (mes == 9)     -> ajuste dos calibradores Platt e Isotonic (OOS para o LGBM)
+    #    - cal_eval:   Out (mes == 10)    -> avaliação e seleção do calibrador estritamente fora da amostra
+    #    - test:       Nov–Dez (mes >= 11)-> teste final Out-of-Time intocado
+    logger.info("Frente B — Treinando LightGBM desafiante (sem feature `mes` e com splits separados)...")
+    train_fit_mask = train_mask & (df["mes"] <= 7)
+    es_mask = train_mask & (df["mes"] == 8)
+    cal_fit_mask = val_mask & (df["mes"] == 9)
+    cal_eval_mask = val_mask & (df["mes"] == 10)
+
     X_lgb = df[LGBM_NUMERIC_COLS + LGBM_CAT_COLS].copy()
     cat_categories: dict[str, list[str]] = {}
     for col in LGBM_CAT_COLS:
-        X_lgb[col] = X_lgb[col].astype("category")
-        cat_categories[col] = list(X_lgb[col].cat.categories)
+        # Vocabulário ajustado estritamente sobre o conjunto de treino (zero leakage de categorias futuras)
+        train_cats = sorted(X_lgb.loc[train_mask, col].dropna().astype(str).unique().tolist())
+        cat_categories[col] = train_cats
+        X_lgb[col] = pd.Categorical(X_lgb[col].astype(str), categories=train_cats)
 
     lgbm = lgb.LGBMClassifier(
         objective="binary",
@@ -291,68 +353,93 @@ def fit_frente_b_classification(
         colsample_bytree=0.8,
         reg_lambda=5.0,
         random_state=42,
+        deterministic=True,
+        force_col_wise=True,
         n_jobs=-1,
         verbose=-1,
     )
     lgbm.fit(
-        X_lgb.loc[train_mask],
-        y_train,
-        eval_set=[(X_lgb.loc[val_mask], y_val)],
+        X_lgb.loc[train_fit_mask],
+        y_all[train_fit_mask],
+        eval_set=[(X_lgb.loc[es_mask], y_all[es_mask])],
         callbacks=[lgb.early_stopping(stopping_rounds=40, verbose=False)],
     )
 
     p_lgb_raw_all = lgbm.predict_proba(X_lgb)[:, 1]
-    p_lgb_raw_val = p_lgb_raw_all[val_mask]
+    p_lgb_raw_cal_fit = p_lgb_raw_all[cal_fit_mask]
+    p_lgb_raw_cal_eval = p_lgb_raw_all[cal_eval_mask]
     p_lgb_raw_test = p_lgb_raw_all[test_mask]
 
-    # Calibração 1: Platt Scaling (Logistic Regression sobre logit em `val`)
+    y_cal_fit = y_all[cal_fit_mask]
+    y_cal_eval = y_all[cal_eval_mask]
+
+    # Calibração 1: Platt Scaling (ajustado em `cal_fit` = Set, avaliado OOS em `cal_eval` = Out)
     eps = 1e-6
-    logits_val = np.log(np.clip(p_lgb_raw_val, eps, 1 - eps) / (1 - np.clip(p_lgb_raw_val, eps, 1 - eps)))
-    logits_all = np.log(np.clip(p_lgb_raw_all, eps, 1 - eps) / (1 - np.clip(p_lgb_raw_all, eps, 1 - eps)))
-    platt = LogisticRegression(C=1e6, solver="lbfgs")
-    platt.fit(logits_val.reshape(-1, 1), y_val)
+    logits_cal_fit = np.log(
+        np.clip(p_lgb_raw_cal_fit, eps, 1 - eps) / (1 - np.clip(p_lgb_raw_cal_fit, eps, 1 - eps))
+    )
+    logits_all = np.log(
+        np.clip(p_lgb_raw_all, eps, 1 - eps) / (1 - np.clip(p_lgb_raw_all, eps, 1 - eps))
+    )
+    platt = LogisticRegression(solver="lbfgs")
+    platt.fit(logits_cal_fit.reshape(-1, 1), y_cal_fit)
     p_lgb_platt_all = platt.predict_proba(logits_all.reshape(-1, 1))[:, 1]
 
-    # Calibração 2: Isotonic Regression em `val`
+    # Calibração 2: Isotonic Regression (ajustado em `cal_fit` = Set, avaliado OOS em `cal_eval` = Out)
     iso = IsotonicRegression(out_of_bounds="clip")
-    iso.fit(p_lgb_raw_val, y_val)
+    iso.fit(p_lgb_raw_cal_fit, y_cal_fit)
     p_lgb_iso_all = iso.predict(p_lgb_raw_all)
 
-    # Seleciona melhor calibrador pelo Brier Score em `val` (sem olhar `test`)
-    brier_platt_val = brier_score_loss(y_val, p_lgb_platt_all[val_mask])
-    brier_iso_val = brier_score_loss(y_val, p_lgb_iso_all[val_mask])
-    if brier_iso_val <= brier_platt_val:
+    # Seleciona melhor calibrador pelo Brier Score estritamente fora da amostra (`cal_eval` = Out)
+    brier_platt_eval = brier_score_loss(y_cal_eval, p_lgb_platt_all[cal_eval_mask])
+    brier_iso_eval = brier_score_loss(y_cal_eval, p_lgb_iso_all[cal_eval_mask])
+    if brier_iso_eval <= brier_platt_eval:
         best_cal_name = "isotonic"
-        best_cal_model = iso
         p_lgb_best_all = p_lgb_iso_all
+        cal_payload: dict[str, object] = {
+            "calibrator_name": "isotonic",
+            "x_thresholds": [float(v) for v in iso.X_thresholds_],
+            "y_thresholds": [float(v) for v in iso.y_thresholds_],
+        }
     else:
         best_cal_name = "platt"
-        best_cal_model = platt
         p_lgb_best_all = p_lgb_platt_all
+        cal_payload = {
+            "calibrator_name": "platt",
+            "coef": float(platt.coef_[0, 0]),
+            "intercept": float(platt.intercept_[0]),
+        }
 
     logger.info(
-        "Calibração selecionada em val: %s (Brier Platt=%.5f | Brier Isotonic=%.5f)",
+        "Calibração selecionada OOS em Out (`cal_eval`): %s (Brier Platt=%.5f | Brier Isotonic=%.5f)",
         best_cal_name,
-        brier_platt_val,
-        brier_iso_val,
+        brier_platt_eval,
+        brier_iso_eval,
     )
 
     metrics = {
+        "calibration_protocol": {
+            "train_fit": "Jan-Jul (mes <= 7)",
+            "early_stopping": "Ago (mes == 8)",
+            "calibrator_fit": "Set (mes == 9)",
+            "calibrator_eval_oos": "Out (mes == 10)",
+            "test_oot": "Nov-Dez (mes >= 11)",
+        },
         "glm_binomial": {
-            "val": eval_clf_metrics(y_val, p_glm_val),
+            "val": eval_clf_metrics(y_cal_eval, p_glm_all[cal_eval_mask]),
             "test": eval_clf_metrics(y_test, p_glm_test),
         },
         "lgbm_raw": {
             "best_iteration": int(lgbm.best_iteration_),
-            "val": eval_clf_metrics(y_val, p_lgb_raw_val),
+            "val": eval_clf_metrics(y_cal_eval, p_lgb_raw_cal_eval),
             "test": eval_clf_metrics(y_test, p_lgb_raw_test),
         },
         "lgbm_platt": {
-            "val": eval_clf_metrics(y_val, p_lgb_platt_all[val_mask]),
+            "val": eval_clf_metrics(y_cal_eval, p_lgb_platt_all[cal_eval_mask]),
             "test": eval_clf_metrics(y_test, p_lgb_platt_all[test_mask]),
         },
         "lgbm_isotonic": {
-            "val": eval_clf_metrics(y_val, p_lgb_iso_all[val_mask]),
+            "val": eval_clf_metrics(y_cal_eval, p_lgb_iso_all[cal_eval_mask]),
             "test": eval_clf_metrics(y_test, p_lgb_iso_all[test_mask]),
         },
         "selected_calibrator": best_cal_name,
@@ -368,19 +455,26 @@ def fit_frente_b_classification(
     ).sort_values("importance_gain", ascending=False)
     feat_imp.to_csv(REPORTS_DIR / "lgbm_feature_importance.csv", index=False)
 
-    # Salva bundle do modelo para o app Streamlit
+    # Serialização segura SEM pickle/joblib (corrige ARCH-02):
+    # LightGBM nativo em texto + calibrador e manifesto SHA-256 em JSON puro.
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        {
-            "lgbm": lgbm,
-            "calibrator_name": best_cal_name,
-            "calibrator": best_cal_model,
-            "numeric_cols": LGBM_NUMERIC_COLS,
-            "cat_cols": LGBM_CAT_COLS,
-            "cat_categories": cat_categories,
-        },
-        MODELS_DIR / "lgbm_calibrated.joblib",
+    model_txt_path = MODELS_DIR / "lgbm_model.txt"
+    lgbm.booster_.save_model(str(model_txt_path))
+    model_sha256 = hashlib.sha256(model_txt_path.read_bytes()).hexdigest()
+
+    safe_meta = {
+        **cal_payload,
+        "model_file": model_txt_path.name,
+        "model_sha256": model_sha256,
+        "numeric_cols": LGBM_NUMERIC_COLS,
+        "cat_cols": LGBM_CAT_COLS,
+        "cat_categories": cat_categories,
+    }
+    (MODELS_DIR / "lgbm_calibrator.json").write_text(
+        json.dumps(safe_meta, indent=2, ensure_ascii=False),
+        encoding="utf-8",
     )
+    logger.info("Modelo nativo LightGBM e calibrador JSON salvos com manifesto SHA-256.")
 
     preds_df = pd.DataFrame(
         {
@@ -393,7 +487,11 @@ def fit_frente_b_classification(
     return metrics, glm_or_df, preds_df
 
 
-def run_training(gold_path: Path = GOLD_PATH) -> dict:
+def run_training(
+    gold_path: Path = GOLD_PATH,
+    s3_bucket: str | None = None,
+    aws_region: str = DEFAULT_AWS_REGION,
+) -> dict:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -448,11 +546,27 @@ def run_training(gold_path: Path = GOLD_PATH) -> dict:
 
     PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
     pred_out.to_parquet(PREDICTIONS_PATH, index=False, compression="snappy")
+    if s3_bucket:
+        upload_to_s3(
+            PREDICTIONS_PATH,
+            s3_bucket,
+            f"gold/predictions/{PREDICTIONS_PATH.name}",
+            region_name=aws_region,
+        )
     logger.info("Previsões salvas em %s (%d linhas)", PREDICTIONS_PATH, len(pred_out))
     logger.info("Resumo de métricas salvo em %s", REPORTS_DIR / "metrics_summary.json")
     return summary
 
 
 if __name__ == "__main__":
-    result = run_training()
+    parser = argparse.ArgumentParser(description="Treina modelos estatísticos e LightGBM calibrado.")
+    parser.add_argument("--gold-path", default=str(GOLD_PATH))
+    parser.add_argument("--s3-bucket", default=None)
+    parser.add_argument("--aws-region", default=DEFAULT_AWS_REGION)
+    args = parser.parse_args()
+    result = run_training(
+        gold_path=Path(args.gold_path),
+        s3_bucket=args.s3_bucket,
+        aws_region=args.aws_region,
+    )
     print(json.dumps(result, indent=2, ensure_ascii=False))

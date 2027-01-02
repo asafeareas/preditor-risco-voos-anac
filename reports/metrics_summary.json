@@ -6,105 +6,138 @@
     "test": 132276
   },
   "frente_a_regressao": {
+    "baseline_const_y": {
+      "train_mean_min": 3.606,
+      "val_mae": 12.89,
+      "val_rmse": 26.96,
+      "test_mae": 16.153,
+      "test_rmse": 34.196
+    },
     "ols_hc3": {
       "r2_adj_train": 0.02881,
+      "val_r2": 0.0255,
+      "test_r2": 0.02059,
       "val_mae": 11.757,
       "val_rmse": 26.614,
-      "test_mae": 16.577,
-      "test_rmse": 33.381,
-      "max_vif": 16.768
+      "test_mae": 16.559,
+      "test_rmse": 33.372,
+      "max_vif": 17.241
+    },
+    "baseline_const_pos": {
+      "train_mean_pos_min": 7.772,
+      "val_mae_pos": 10.916,
+      "val_rmse_pos": 25.367,
+      "test_mae_pos": 14.134,
+      "test_rmse_pos": 32.553
+    },
+    "ols_hc3_clipped_pos": {
+      "val_r2_pos": -0.01751,
+      "test_r2_pos": -0.0098,
+      "val_mae_pos": 8.086,
+      "val_rmse_pos": 25.588,
+      "test_mae_pos": 13.45,
+      "test_rmse_pos": 32.366
     },
     "log_ols_duan": {
       "r2_adj_train_log": 0.06401,
       "duan_smearing_factor": 3.5012,
-      "val_mae_pos": 8.878,
-      "val_rmse_pos": 25.355,
-      "test_mae_pos": 13.608,
-      "test_rmse_pos": 32.362
+      "val_r2_pos": 0.01148,
+      "test_r2_pos": 0.00485,
+      "val_mae_pos": 10.226,
+      "val_rmse_pos": 25.221,
+      "test_mae_pos": 14.665,
+      "test_rmse_pos": 32.131
     }
   },
   "frente_b_classificacao": {
+    "calibration_protocol": {
+      "train_fit": "Jan-Jul (mes <= 7)",
+      "early_stopping": "Ago (mes == 8)",
+      "calibrator_fit": "Set (mes == 9)",
+      "calibrator_eval_oos": "Out (mes == 10)",
+      "test_oot": "Nov-Dez (mes >= 11)"
+    },
     "glm_binomial": {
       "val": {
-        "roc_auc": 0.6355,
-        "pr_auc": 0.1418,
-        "brier": 0.0705,
-        "log_loss": 0.26532,
-        "ece": 0.00656,
-        "mean_pred_prob": 0.0718,
-        "mean_true_rate": 0.07817
+        "roc_auc": 0.6359,
+        "pr_auc": 0.158,
+        "brier": 0.07371,
+        "log_loss": 0.27481,
+        "ece": 0.00689,
+        "mean_pred_prob": 0.07552,
+        "mean_true_rate": 0.08241
       },
       "test": {
-        "roc_auc": 0.6447,
-        "pr_auc": 0.199,
-        "brier": 0.11469,
-        "log_loss": 0.38633,
-        "ece": 0.03441,
-        "mean_pred_prob": 0.11044,
+        "roc_auc": 0.6461,
+        "pr_auc": 0.2009,
+        "brier": 0.11455,
+        "log_loss": 0.38588,
+        "ece": 0.03382,
+        "mean_pred_prob": 0.10999,
         "mean_true_rate": 0.13463
       }
     },
     "lgbm_raw": {
-      "best_iteration": 81,
+      "best_iteration": 80,
       "val": {
-        "roc_auc": 0.6511,
-        "pr_auc": 0.1545,
-        "brier": 0.07013,
-        "log_loss": 0.26356,
-        "ece": 0.01125,
-        "mean_pred_prob": 0.06702,
-        "mean_true_rate": 0.07817
+        "roc_auc": 0.6525,
+        "pr_auc": 0.1612,
+        "brier": 0.07338,
+        "log_loss": 0.27245,
+        "ece": 0.00601,
+        "mean_pred_prob": 0.08795,
+        "mean_true_rate": 0.08241
       },
       "test": {
-        "roc_auc": 0.632,
-        "pr_auc": 0.2042,
-        "brier": 0.11563,
-        "log_loss": 0.39259,
-        "ece": 0.04348,
-        "mean_pred_prob": 0.09122,
+        "roc_auc": 0.63,
+        "pr_auc": 0.2015,
+        "brier": 0.1149,
+        "log_loss": 0.3889,
+        "ece": 0.03477,
+        "mean_pred_prob": 0.0999,
         "mean_true_rate": 0.13463
       }
     },
     "lgbm_platt": {
       "val": {
-        "roc_auc": 0.6511,
-        "pr_auc": 0.1545,
-        "brier": 0.06995,
-        "log_loss": 0.2625,
-        "ece": 0.00187,
-        "mean_pred_prob": 0.07817,
-        "mean_true_rate": 0.07817
+        "roc_auc": 0.6525,
+        "pr_auc": 0.1612,
+        "brier": 0.07336,
+        "log_loss": 0.27228,
+        "ece": 0.00305,
+        "mean_pred_prob": 0.0813,
+        "mean_true_rate": 0.08241
       },
       "test": {
-        "roc_auc": 0.632,
-        "pr_auc": 0.2042,
-        "brier": 0.11426,
-        "log_loss": 0.38575,
-        "ece": 0.02648,
-        "mean_pred_prob": 0.10866,
+        "roc_auc": 0.63,
+        "pr_auc": 0.2015,
+        "brier": 0.11555,
+        "log_loss": 0.39234,
+        "ece": 0.04244,
+        "mean_pred_prob": 0.09228,
         "mean_true_rate": 0.13463
       }
     },
     "lgbm_isotonic": {
       "val": {
-        "roc_auc": 0.6524,
-        "pr_auc": 0.151,
-        "brier": 0.06978,
-        "log_loss": 0.26176,
-        "ece": 0.0,
-        "mean_pred_prob": 0.07817,
-        "mean_true_rate": 0.07817
+        "roc_auc": 0.6515,
+        "pr_auc": 0.153,
+        "brier": 0.0735,
+        "log_loss": 0.27332,
+        "ece": 0.00379,
+        "mean_pred_prob": 0.08137,
+        "mean_true_rate": 0.08241
       },
       "test": {
-        "roc_auc": 0.6313,
-        "pr_auc": 0.1983,
-        "brier": 0.1142,
-        "log_loss": 0.38544,
-        "ece": 0.02426,
-        "mean_pred_prob": 0.11092,
+        "roc_auc": 0.6292,
+        "pr_auc": 0.1949,
+        "brier": 0.11578,
+        "log_loss": 0.39286,
+        "ece": 0.04358,
+        "mean_pred_prob": 0.09153,
         "mean_true_rate": 0.13463
       }
     },
-    "selected_calibrator": "isotonic"
+    "selected_calibrator": "platt"
   }
 }

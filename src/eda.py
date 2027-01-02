@@ -18,6 +18,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from src.config import validate_parquet_glob
+
 SILVER_GLOB = "data/silver/ano=*/mes=*/*.parquet"
 REPORT_PATH = Path("reports/eda_estatistica_2025.md")
 
@@ -38,6 +40,7 @@ def assign_time_band(hour: pd.Series) -> pd.Series:
 
 
 def load_domestic_flights(glob_path: str = SILVER_GLOB) -> pd.DataFrame:
+    clean_glob = validate_parquet_glob(glob_path)
     con = duckdb.connect()
     query = f"""
         SELECT
@@ -53,12 +56,14 @@ def load_domestic_flights(glob_path: str = SILVER_GLOB) -> pd.DataFrame:
             alvo_atraso_30m_ou_cancelado,
             ano_referencia,
             mes_referencia
-        FROM read_parquet('{glob_path}', hive_partitioning = true)
+        FROM read_parquet('{clean_glob}', hive_partitioning = true)
         WHERE codigo_tipo_linha = 'N'
           AND partida_prevista IS NOT NULL
     """
-    df = con.execute(query).df()
-    con.close()
+    try:
+        df = con.execute(query).df()
+    finally:
+        con.close()
 
     df["hora_partida"] = df["partida_prevista"].dt.hour
     df["faixa_horaria"] = assign_time_band(df["hora_partida"])
