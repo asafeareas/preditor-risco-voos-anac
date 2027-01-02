@@ -96,7 +96,27 @@ def _extract_base_and_rolling_features(
     clean_glob = validate_parquet_glob(silver_glob)
     con = connect_duckdb_s3(region=aws_region) if clean_glob.startswith("s3://") else duckdb.connect()
     query = f"""
-    WITH base AS (
+    WITH all_flights AS (
+        SELECT
+            icao_origem,
+            CAST(partida_prevista AS DATE) AS data_partida,
+            EXTRACT(HOUR FROM partida_prevista)::INT AS hora_partida
+        FROM read_parquet('{clean_glob}', hive_partitioning = true)
+        WHERE partida_prevista IS NOT NULL
+          AND icao_origem IS NOT NULL
+    ),
+    -- Congestionamento programado sobre TODA a malha (N + I + G + C), recuperando
+    -- tráfego internacional/cargueiro na pista/pátio (ex.: +32,5% em SBGR, +28,8% em SBGL)
+    cong AS (
+        SELECT
+            icao_origem,
+            data_partida,
+            hora_partida,
+            COUNT(*)::DOUBLE AS voos_origem_hora
+        FROM all_flights
+        GROUP BY icao_origem, data_partida, hora_partida
+    ),
+    base AS (
         SELECT
             icao_empresa,
             icao_origem,
@@ -128,16 +148,6 @@ def _extract_base_and_rolling_features(
           AND icao_empresa IS NOT NULL
           AND icao_origem IS NOT NULL
           AND icao_destino IS NOT NULL
-    ),
-    -- Congestionamento programado (conhecido previamente pela malha aérea)
-    cong AS (
-        SELECT
-            icao_origem,
-            data_partida,
-            hora_partida,
-            COUNT(*)::DOUBLE AS voos_origem_hora
-        FROM base
-        GROUP BY icao_origem, data_partida, hora_partida
     ),
     -- Agregações diárias para janelas móveis estritamente passadas (zero leakage)
     daily_emp AS (

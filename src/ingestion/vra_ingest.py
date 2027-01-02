@@ -86,7 +86,7 @@ class YearMonth:
     month: int
 
     @classmethod
-    def parse(cls, value: str) -> "YearMonth":
+    def parse(cls, value: str) -> YearMonth:
         year_str, month_str = value.strip().split("-")
         year, month = int(year_str), int(month_str)
         if not (1 <= month <= 12):

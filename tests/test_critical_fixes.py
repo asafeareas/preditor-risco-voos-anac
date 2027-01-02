@@ -192,3 +192,32 @@ def test_a5_multiyear_date_split_no_leakage() -> None:
     out = enrich_calendar_and_split(df, train_end=date(2025, 8, 31), val_end=date(2025, 10, 31))
     # Fev/2026 NÃO pode vazar para `train` (como acontecia com `mes <= 8`)
     assert list(out["split"]) == ["train", "test", "test"]
+
+
+def test_phase3_vif_under_5_and_float32_parquet_and_wcag() -> None:
+    import pyarrow.parquet as pq
+
+    from app.design_system import COLORS
+
+    metrics = json.loads((ROOT_DIR / "reports/metrics_summary.json").read_text(encoding="utf-8"))
+    # DS-05: multicolinearidade resolvida (VIF máximo < 5)
+    assert metrics["frente_a_regressao"]["ols_hc3"]["max_vif"] < 5.0
+
+    # DE-09: previsões salvas em float32 com ZSTD
+    schema = pq.read_schema(ROOT_DIR / "data/gold/predictions_2025.parquet")
+    for col in ("pred_atraso_min_ols", "prob_glm", "prob_lgbm_raw", "prob_lgbm_cal"):
+        assert str(schema.field(col).type) == "float"
+
+    # UX-04: text_muted elevado para WCAG 2.1 AA
+    assert COLORS["text_muted"] == "#8494A7"
+
+
+def test_pipeline_cli_parser() -> None:
+    from src.pipeline import build_cli
+
+    args = build_cli().parse_args(["run", "--skip-ingest", "--skip-eda"])
+    assert args.command == "run"
+    assert args.skip_ingest is True
+    assert args.skip_eda is True
+
+

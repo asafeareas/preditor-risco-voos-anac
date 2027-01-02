@@ -1,9 +1,9 @@
 {
   "calibrator_name": "platt",
-  "coef": 0.9872323813106452,
-  "intercept": -0.11671000205203035,
+  "coef": 0.9473489803065701,
+  "intercept": -0.2230588542426098,
   "model_file": "lgbm_model.txt",
-  "model_sha256": "973c9f5af49601c48cc0358456b8062f4aaf32b01a56693eb45243e88211ddea",
+  "model_sha256": "67365e59273bb1a3804d25f78daa91a5f2c3e2650d81c9a027b4949e10e23dc9",
   "numeric_cols": [
     "hora_partida",
     "dia_semana",

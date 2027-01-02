@@ -118,7 +118,7 @@ def run_monitoring(
             "mes": int(mes),
             "split": split_label,
             "temporada": "Alta" if int(mes) in (1, 7, 12) else "Baixa",
-            "voos": int(len(grp)),
+            "voos": len(grp),
             "taxa_real_pct": round(100.0 * float(np.mean(y_true)), 2),
             "prob_media_lgbm_cal_pct": round(100.0 * float(np.mean(p_cal)), 2),
             "gap_calibracao_pp": round(100.0 * (float(np.mean(y_true)) - float(np.mean(p_cal))), 2),

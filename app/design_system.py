@@ -7,9 +7,9 @@ de precisão do Linear/Vercel e na densidade analítica de terminais financeiros
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import html
 import math
+from collections.abc import Sequence
 
 import plotly.graph_objects as go
 import plotly.io as pio
@@ -28,22 +28,43 @@ COLORS = {
     # Bordas & Divisores
     "border_subtle": "#1E2433",
     "border_strong": "#2C3448",
-    # Tipografia
+    # Tipografia (text_muted elevado para #8494A7 -> WCAG 2.1 AA >= 5,8:1)
     "text_primary": "#F1F5F9",
     "text_secondary": "#94A3B8",
-    "text_muted": "#64748B",
+    "text_muted": "#8494A7",
     # Paleta Semântica Restrita
-    "accent_primary": "#3B82F6",   # Destaque analítico / baseline ativo
-    "accent_cyan": "#38BDF8",      # Contraste secundário frio
+    "accent_primary": "#3B82F6",   # Destaque analítico / baseline ativo / efeito protetor
     "neutral_bar": "#475569",      # Barras operacionais neutras
     "neutral_bar_hi": "#64748B",   # Barras operacionais destaque neutro
-    "risk_high": "#EF4444",        # Exclusivo: risco alto, drift severo, aumento de falha
-    "risk_mod": "#F59E0B",         # Exclusivo: risco moderado, atenção, alta temporada
-    "status_ok": "#10B981",        # Exclusivo: estável, baixo risco, redução de falha
+    "risk_high": "#EF4444",        # Risco alto, drift severo, aumento de falha
+    "risk_mod": "#F59E0B",         # Risco moderado, atenção, alta temporada
+    "status_ok": "#10B981",        # Estável, baixo risco
     # Gridlines
     "grid": "rgba(148, 163, 184, 0.08)",
     "axis_line": "#232836",
 }
+
+# Régua semântica única de risco operacional (corrige UX-06)
+RISK_LOW_MAX = 8.0
+RISK_MOD_MAX = 14.0
+
+
+def risk_color(pct: float) -> str:
+    """Retorna cor semântica unificada para taxa de risco (%)."""
+    if pct >= RISK_MOD_MAX:
+        return COLORS["risk_high"]
+    if pct >= RISK_LOW_MAX:
+        return COLORS["risk_mod"]
+    return COLORS["status_ok"]
+
+
+def risk_tone(pct: float) -> str:
+    """Retorna tom semântico unificado (`ok`, `warn`, `risk`) para KPIs."""
+    if pct >= RISK_MOD_MAX:
+        return "risk"
+    if pct >= RISK_LOW_MAX:
+        return "warn"
+    return "ok"
 
 FONT_SANS = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 FONT_MONO = "'JetBrains Mono', 'IBM Plex Mono', 'Consolas', monospace"
@@ -53,9 +74,9 @@ FONT_MONO = "'JetBrains Mono', 'IBM Plex Mono', 'Consolas', monospace"
 # 1.1 UTILITÁRIOS DE FORMATAÇÃO NUMÉRICA (100% PT-BR)
 # =============================================================================
 
-def fmt_pt_int(value: int | float) -> str:
+def fmt_pt_int(value: float) -> str:
     """Formata inteiro com separador de milhar em ponto (padrão PT-BR)."""
-    return f"{int(round(float(value))):,}".replace(",", ".")
+    return f"{round(float(value)):,}".replace(",", ".")
 
 
 def fmt_pt_num(value: float, decimals: int = 2, signed: bool = False) -> str:
@@ -89,8 +110,6 @@ def inject_design_system_css() -> None:
     st.markdown(
         f"""
         <style>
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
-
             :root {{
                 --av-canvas: {COLORS['bg_canvas']};
                 --av-surface: {COLORS['bg_surface']};
@@ -604,10 +623,24 @@ def inject_design_system_css() -> None:
                 margin-top: 0.75rem;
             }}
 
-            /* Tabelas nativas Streamlit */
+            /* Acessibilidade: foco via teclado e contraste de radio buttons na sidebar */
+            button:focus-visible,
+            input:focus-visible,
+            select:focus-visible,
+            [role="tab"]:focus-visible {{
+                outline: 2px solid var(--av-accent) !important;
+                outline-offset: 2px !important;
+            }}
+
+            section[data-testid="stSidebar"] [role="radiogroup"] label > div:first-child {{
+                border: 1.5px solid var(--av-text-muted) !important;
+            }}
+
+            /* Tabelas nativas Streamlit (margem superior evita sobreposição da toolbar no título) */
             [data-testid="stDataFrame"] {{
                 border: 1px solid var(--av-border);
                 border-radius: 3px;
+                margin-top: 0.75rem;
             }}
         </style>
         """,
@@ -625,7 +658,7 @@ def render_masthead(
     subtitle: str,
     meta_items: Sequence[tuple[str, str]],
 ) -> None:
-    meta_html = f' <span class="av-meta-sep">/</span> '.join(
+    meta_html = ' <span class="av-meta-sep">/</span> '.join(
         f'<span class="av-meta-item">{html.escape(k)}: <strong>{html.escape(v)}</strong></span>'
         for k, v in meta_items
     )
@@ -650,7 +683,7 @@ def render_section_header(kicker: str, title: str, subtitle: str | None = None) 
         f"""
         <div class="av-section-head">
             <div class="av-section-kicker">{html.escape(kicker)}</div>
-            <div class="av-section-title">{html.escape(title)}</div>
+            <h2 class="av-section-title" style="margin:0;">{html.escape(title)}</h2>
             {sub_html}
         </div>
         """,
@@ -737,50 +770,50 @@ def register_plotly_template() -> None:
             separators=",.",
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
-            font=dict(family=FONT_SANS, size=12, color=COLORS["text_secondary"]),
-            title=dict(
-                font=dict(family=FONT_SANS, size=13.5, color=COLORS["text_primary"]),
-                x=0.0,
-                xanchor="left",
-                y=0.97,
-                yanchor="top",
-                pad=dict(b=14),
-            ),
-            xaxis=dict(
-                showgrid=False,
-                gridcolor=COLORS["grid"],
-                gridwidth=1,
-                zeroline=False,
-                showline=True,
-                linecolor=COLORS["axis_line"],
-                linewidth=1,
-                tickfont=dict(family=FONT_MONO, size=11, color=COLORS["text_secondary"]),
-                title_font=dict(family=FONT_SANS, size=11, color=COLORS["text_muted"]),
-            ),
-            yaxis=dict(
-                showgrid=True,
-                gridcolor=COLORS["grid"],
-                gridwidth=1,
-                zeroline=False,
-                showline=False,
-                tickfont=dict(family=FONT_MONO, size=11, color=COLORS["text_secondary"]),
-                title_font=dict(family=FONT_SANS, size=11, color=COLORS["text_muted"]),
-            ),
-            hoverlabel=dict(
-                bgcolor=COLORS["bg_surface_elevated"],
-                bordercolor=COLORS["border_strong"],
-                font=dict(family=FONT_MONO, size=11, color=COLORS["text_primary"]),
-            ),
-            legend=dict(
-                bgcolor="rgba(0,0,0,0)",
-                borderwidth=0,
-                font=dict(family=FONT_SANS, size=11, color=COLORS["text_secondary"]),
-                orientation="h",
-                yanchor="top",
-                y=-0.16,
-                xanchor="left",
-                x=0.0,
-            ),
+            font={"family": FONT_SANS, "size": 12, "color": COLORS["text_secondary"]},
+            title={
+                "font": {"family": FONT_SANS, "size": 13.5, "color": COLORS["text_primary"]},
+                "x": 0.0,
+                "xanchor": "left",
+                "y": 0.97,
+                "yanchor": "top",
+                "pad": {"b": 14},
+            },
+            xaxis={
+                "showgrid": False,
+                "gridcolor": COLORS["grid"],
+                "gridwidth": 1,
+                "zeroline": False,
+                "showline": True,
+                "linecolor": COLORS["axis_line"],
+                "linewidth": 1,
+                "tickfont": {"family": FONT_MONO, "size": 11, "color": COLORS["text_secondary"]},
+                "title_font": {"family": FONT_SANS, "size": 11, "color": COLORS["text_muted"]},
+            },
+            yaxis={
+                "showgrid": True,
+                "gridcolor": COLORS["grid"],
+                "gridwidth": 1,
+                "zeroline": False,
+                "showline": False,
+                "tickfont": {"family": FONT_MONO, "size": 11, "color": COLORS["text_secondary"]},
+                "title_font": {"family": FONT_SANS, "size": 11, "color": COLORS["text_muted"]},
+            },
+            hoverlabel={
+                "bgcolor": COLORS["bg_surface_elevated"],
+                "bordercolor": COLORS["border_strong"],
+                "font": {"family": FONT_MONO, "size": 11, "color": COLORS["text_primary"]},
+            },
+            legend={
+                "bgcolor": "rgba(0,0,0,0)",
+                "borderwidth": 0,
+                "font": {"family": FONT_SANS, "size": 11, "color": COLORS["text_secondary"]},
+                "orientation": "h",
+                "yanchor": "top",
+                "y": -0.16,
+                "xanchor": "left",
+                "x": 0.0,
+            },
             colorway=[
                 COLORS["accent_primary"],
                 COLORS["risk_mod"],
@@ -803,7 +836,7 @@ def style_plotly_fig(
     margin: dict[str, int] | None = None,
 ) -> go.Figure:
     """Aplica acabamento consistente do design system em qualquer gráfico Plotly."""
-    default_margin = dict(t=54, b=66 if show_legend else 38, l=16, r=32)
+    default_margin = {"t": 54, "b": 66 if show_legend else 38, "l": 16, "r": 32}
     if margin:
         default_margin.update(margin)
     fig.update_layout(
@@ -815,16 +848,16 @@ def style_plotly_fig(
         showlegend=show_legend,
         margin=default_margin,
         coloraxis_showscale=False,
-        legend=dict(
-            bgcolor="rgba(0,0,0,0)",
-            borderwidth=0,
-            font=dict(family=FONT_SANS, size=11, color=COLORS["text_secondary"]),
-            orientation="h",
-            yanchor="top",
-            y=-0.18,
-            xanchor="left",
-            x=0.0,
-        ),
+        legend={
+            "bgcolor": "rgba(0,0,0,0)",
+            "borderwidth": 0,
+            "font": {"family": FONT_SANS, "size": 11, "color": COLORS["text_secondary"]},
+            "orientation": "h",
+            "yanchor": "top",
+            "y": -0.18,
+            "xanchor": "left",
+            "x": 0.0,
+        },
     )
     fig.update_xaxes(showgrid=x_grid, gridcolor=COLORS["grid"], automargin=True)
     fig.update_yaxes(showgrid=y_grid, gridcolor=COLORS["grid"], automargin=True)

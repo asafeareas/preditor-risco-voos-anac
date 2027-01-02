@@ -28,9 +28,11 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app.design_system import (  # noqa: E402
+from app.design_system import (
     COLORS,
     FONT_MONO,
+    RISK_LOW_MAX,
+    RISK_MOD_MAX,
     fmt_pt_int,
     fmt_pt_num,
     fmt_pt_pct,
@@ -43,9 +45,11 @@ from app.design_system import (  # noqa: E402
     render_masthead,
     render_plotly_chart,
     render_section_header,
+    risk_color,
+    risk_tone,
     style_plotly_fig,
 )
-from src.inference.predictor import (  # noqa: E402
+from src.inference.predictor import (
     OnlineFeatureStore,
     load_online_feature_store,
     load_safe_lgbm_bundle,
@@ -184,8 +188,16 @@ def main() -> None:
     inject_design_system_css()
     register_plotly_template()
 
-    data = load_dashboard_data()
-    lgbm_bundle, ols_params = load_models()
+    try:
+        data = load_dashboard_data()
+        lgbm_bundle, ols_params = load_models()
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        st.error(
+            f"Não foi possível carregar os artefatos da camada gold ou modelos: {exc}. "
+            "Execute `python -m src.features.build_features`, `python -m src.modeling.train_models` "
+            "e `python -m src.monitoring.drift` antes de iniciar o dashboard."
+        )
+        st.stop()
 
     preds: pd.DataFrame = data["preds"]
     monitoring: pd.DataFrame = data["monitoring"]
@@ -334,8 +346,8 @@ def main() -> None:
                         "label": "Risco (>30m ou Cancel.)",
                         "value": fmt_pt_pct(taxa_risco, 2),
                         "sub": f"{fmt_pt_pp(taxa_risco - base_taxa_risco, 2)} vs média anual ({fmt_pt_pct(base_taxa_risco, 2)})",
-                        "value_tone": "risk" if taxa_risco > 11.0 else ("warn" if taxa_risco > 9.2 else ""),
-                        "sub_tone": "risk" if taxa_risco > 11.0 else ("ok" if taxa_risco < 8.5 else ""),
+                        "value_tone": risk_tone(taxa_risco),
+                        "sub_tone": "risk" if taxa_risco > base_taxa_risco else "ok",
                     },
                     {
                         "label": "Taxa de Cancelamento",
@@ -346,7 +358,7 @@ def main() -> None:
                         "label": f"Pico no Recorte ({pico_mes_nome})",
                         "value": fmt_pt_pct(pico_risco, 2),
                         "sub": f"{fmt_pt_pp(pico_risco - base_taxa_risco, 2)} vs média anual",
-                        "value_tone": "risk" if pico_risco > 11.0 else ("warn" if pico_risco > 9.2 else ""),
+                        "value_tone": risk_tone(pico_risco),
                         "sub_tone": "risk" if pico_risco > base_taxa_risco else "ok",
                     },
                 ]
@@ -384,24 +396,24 @@ def main() -> None:
                 items=[
                     (
                         "Efeito Cascata Diário",
-                        f'Maior risco em <span class="av-num">{html.escape(str(pior_faixa["label"]))}</span> '
+                        (f'Maior risco em <span class="av-num">{html.escape(str(pior_faixa["label"]))}</span> '
                         f'(<span class="av-num-risk">{fmt_pt_pct(float(pior_faixa["risco_pct"]), 2)}</span>) vs. menor risco em '
                         f'<span class="av-num">{html.escape(str(melhor_faixa["label"]))}</span> '
-                        f'(<span class="av-num-ok">{fmt_pt_pct(float(melhor_faixa["risco_pct"]), 2)}</span>).',
+                        f'(<span class="av-num-ok">{fmt_pt_pct(float(melhor_faixa["risco_pct"]), 2)}</span>).'),
                     ),
                     (
                         "Sazonalidade no Recorte",
-                        f'O mês de pico neste recorte é <span class="av-num">{html.escape(pico_mes_nome)}/2025</span> '
+                        (f'O mês de pico neste recorte é <span class="av-num">{html.escape(pico_mes_nome)}/2025</span> '
                         f'com <span class="av-num-risk">{fmt_pt_pct(pico_risco, 2)}</span> de risco '
                         f'(<span class="av-num">{fmt_pt_pp(pico_risco - base_taxa_risco, 2)}</span> vs. média nacional de '
-                        f'<span class="av-num">{fmt_pt_pct(base_taxa_risco, 2)}</span>).',
+                        f'<span class="av-num">{fmt_pt_pct(base_taxa_risco, 2)}</span>).'),
                     ),
                     (
                         "Dispersão entre Operadoras",
-                        f'Menor risco em <span class="av-num">{html.escape(label_airline(str(melhor_emp["icao_empresa"])))}</span> '
+                        (f'Menor risco em <span class="av-num">{html.escape(label_airline(str(melhor_emp["icao_empresa"])))}</span> '
                         f'(<span class="av-num-ok">{fmt_pt_pct(float(melhor_emp["risco_pct"]), 2)}</span>) frente a '
                         f'<span class="av-num">{html.escape(label_airline(str(pior_emp["icao_empresa"])))}</span> '
-                        f'(<span class="av-num-risk">{fmt_pt_pct(float(pior_emp["risco_pct"]), 2)}</span>).',
+                        f'(<span class="av-num-risk">{fmt_pt_pct(float(pior_emp["risco_pct"]), 2)}</span>).'),
                     ),
                 ],
                 tone="neutral",
@@ -437,7 +449,7 @@ def main() -> None:
                 fig_mes.update_traces(
                     textposition="outside",
                     cliponaxis=False,
-                    textfont=dict(family=FONT_MONO, size=10, color=COLORS["text_secondary"]),
+                    textfont={"family": FONT_MONO, "size": 10, "color": COLORS["text_secondary"]},
                     hovertemplate=(
                         "<b>%{x}/2025</b><br>"
                         "Risco: %{y:.2f}%<br>"
@@ -460,7 +472,7 @@ def main() -> None:
                     text=f"Média anual {fmt_pt_pct(base_taxa_risco, 2)}",
                     showarrow=False,
                     yshift=6,
-                    font=dict(family=FONT_MONO, size=10, color=COLORS["accent_primary"]),
+                    font={"family": FONT_MONO, "size": 10, "color": COLORS["accent_primary"]},
                     bgcolor="rgba(9, 11, 16, 0.85)",
                     borderpad=3,
                 )
@@ -483,7 +495,7 @@ def main() -> None:
                         marker_color=[faixa_colors[str(f)] for f in faixa_df["faixa_horaria"]],
                         text=faixa_df["risco_pct"].map(lambda v: fmt_pt_pct(v, 2)),
                         textposition="outside",
-                        textfont=dict(family=FONT_MONO, size=11, color=COLORS["text_primary"]),
+                        textfont={"family": FONT_MONO, "size": 11, "color": COLORS["text_primary"]},
                         customdata=faixa_df["voos"],
                         hovertemplate=(
                             "<b>%{x}</b><br>"
@@ -512,38 +524,37 @@ def main() -> None:
                     .query("voos >= 1000")
                     .sort_values("risco_pct", ascending=True)
                 )
-                emp_viz["nome"] = emp_viz["icao_empresa"].map(label_airline)
-                emp_bar_colors = [
-                    COLORS["risk_high"] if v >= 15.0 else (COLORS["risk_mod"] if v >= 9.2 else COLORS["neutral_bar_hi"])
-                    for v in emp_viz["risco_pct"]
-                ]
+                if emp_viz.empty:
+                    st.info("Nenhuma operadora atingiu o mínimo de 1.000 voos neste recorte de filtros.")
+                else:
+                    emp_viz["nome"] = emp_viz["icao_empresa"].map(label_airline)
+                    emp_bar_colors = [risk_color(float(v)) for v in emp_viz["risco_pct"]]
 
-                fig_emp = go.Figure(
-                    go.Bar(
-                        x=emp_viz["risco_pct"],
-                        y=emp_viz["nome"],
-                        orientation="h",
-                        marker_color=emp_bar_colors,
-                        text=emp_viz["risco_pct"].map(lambda v: fmt_pt_pct(v, 2)),
-                        textposition="outside",
-                        textfont=dict(family=FONT_MONO, size=10.5, color=COLORS["text_secondary"]),
-                        customdata=np.stack([emp_viz["voos"], emp_viz["cancel_pct"]], axis=-1),
-                        hovertemplate=(
-                            "<b>%{y}</b><br>"
-                            "Risco: %{x:.2f}%<br>"
-                            "Cancelamento: %{customdata[1]:.2f}%<br>"
-                            "Voos: %{customdata[0]:,}<extra></extra>"
-                        ),
+                    fig_emp = go.Figure(
+                        go.Bar(
+                            x=emp_viz["risco_pct"],
+                            y=emp_viz["nome"],
+                            orientation="h",
+                            marker_color=emp_bar_colors,
+                            text=emp_viz["risco_pct"].map(lambda v: fmt_pt_pct(v, 2)),
+                            textposition="outside",
+                            textfont={"family": FONT_MONO, "size": 10.5, "color": COLORS["text_secondary"]},
+                            customdata=np.stack([emp_viz["voos"], emp_viz["cancel_pct"]], axis=-1),
+                            hovertemplate=(
+                                "<b>%{y}</b><br>"
+                                "Risco: %{x:.2f}%<br>"
+                                "Cancelamento: %{customdata[1]:.2f}%<br>"
+                                "Voos: %{customdata[0]:,}<extra></extra>"
+                            ),
+                        )
                     )
-                )
-                fig_emp.update_layout(
-                    title="Risco por Operadora (≥ 1.000 voos)",
-                    xaxis_title="Taxa de Risco (%)",
-                )
-                style_plotly_fig(fig_emp, height=340, show_legend=False, x_grid=True, y_grid=False, margin=dict(r=56))
-                if not emp_viz.empty:
+                    fig_emp.update_layout(
+                        title="Risco por Operadora (≥ 1.000 voos)",
+                        xaxis_title="Taxa de Risco (%)",
+                    )
+                    style_plotly_fig(fig_emp, height=340, show_legend=False, x_grid=True, y_grid=False, margin={"r": 56})
                     fig_emp.update_xaxes(range=[0, float(emp_viz["risco_pct"].max()) * 1.24])
-                render_plotly_chart(fig_emp)
+                    render_plotly_chart(fig_emp)
 
             with col_b:
                 orig_viz = (
@@ -557,37 +568,36 @@ def main() -> None:
                     .head(10)
                     .sort_values("risco_pct", ascending=True)
                 )
-                orig_viz["nome"] = orig_viz["icao_origem"].map(label_airport)
-                orig_bar_colors = [
-                    COLORS["risk_high"] if v >= 11.0 else (COLORS["risk_mod"] if v >= 9.5 else COLORS["neutral_bar"])
-                    for v in orig_viz["risco_pct"]
-                ]
+                if orig_viz.empty:
+                    st.info("Nenhum aeroporto de origem atingiu o mínimo de 3.000 voos neste recorte de filtros.")
+                else:
+                    orig_viz["nome"] = orig_viz["icao_origem"].map(label_airport)
+                    orig_bar_colors = [risk_color(float(v)) for v in orig_viz["risco_pct"]]
 
-                fig_orig = go.Figure(
-                    go.Bar(
-                        x=orig_viz["risco_pct"],
-                        y=orig_viz["nome"],
-                        orientation="h",
-                        marker_color=orig_bar_colors,
-                        text=orig_viz["risco_pct"].map(lambda v: fmt_pt_pct(v, 2)),
-                        textposition="outside",
-                        textfont=dict(family=FONT_MONO, size=10.5, color=COLORS["text_secondary"]),
-                        customdata=orig_viz["voos"],
-                        hovertemplate=(
-                            "<b>%{y}</b><br>"
-                            "Risco: %{x:.2f}%<br>"
-                            "Voos: %{customdata:,}<extra></extra>"
-                        ),
+                    fig_orig = go.Figure(
+                        go.Bar(
+                            x=orig_viz["risco_pct"],
+                            y=orig_viz["nome"],
+                            orientation="h",
+                            marker_color=orig_bar_colors,
+                            text=orig_viz["risco_pct"].map(lambda v: fmt_pt_pct(v, 2)),
+                            textposition="outside",
+                            textfont={"family": FONT_MONO, "size": 10.5, "color": COLORS["text_secondary"]},
+                            customdata=orig_viz["voos"],
+                            hovertemplate=(
+                                "<b>%{y}</b><br>"
+                                "Risco: %{x:.2f}%<br>"
+                                "Voos: %{customdata:,}<extra></extra>"
+                            ),
+                        )
                     )
-                )
-                fig_orig.update_layout(
-                    title="Top 10 Origens por Risco (≥ 3.000 voos)",
-                    xaxis_title="Taxa de Risco (%)",
-                )
-                style_plotly_fig(fig_orig, height=340, show_legend=False, x_grid=True, y_grid=False, margin=dict(r=56))
-                if not orig_viz.empty:
+                    fig_orig.update_layout(
+                        title="Top 10 Origens por Risco (≥ 3.000 voos)",
+                        xaxis_title="Taxa de Risco (%)",
+                    )
+                    style_plotly_fig(fig_orig, height=340, show_legend=False, x_grid=True, y_grid=False, margin={"r": 56})
                     fig_orig.update_xaxes(range=[0, float(orig_viz["risco_pct"].max()) * 1.24])
-                render_plotly_chart(fig_orig)
+                    render_plotly_chart(fig_orig)
 
             st.markdown(
                 f'<div class="av-footnote">TELEMETRIA DO RECORTE ATUAL // Atraso médio nos voos realizados: '
@@ -650,14 +660,15 @@ def main() -> None:
         )
 
         pct_risco = 100.0 * pred_res.prob_calibrada
-        if pct_risco < 8.0:
-            nivel, tone, bar_color = "BAIXO RISCO OPERACIONAL", "ok", COLORS["status_ok"]
+        bar_color = risk_color(pct_risco)
+        if pct_risco < RISK_LOW_MAX:
+            nivel, tone = "BAIXO RISCO OPERACIONAL", "ok"
             rec = "Operação dentro da faixa mais estável do histórico. Conexões padrão (60 min) são adequadas."
-        elif pct_risco < 14.0:
-            nivel, tone, bar_color = "RISCO MODERADO", "warn", COLORS["risk_mod"]
+        elif pct_risco < RISK_MOD_MAX:
+            nivel, tone = "RISCO MODERADO", "warn"
             rec = "Atenção moderada a atrasos em cadeia. Recomenda-se margem de conexão de pelo menos 90 minutos."
         else:
-            nivel, tone, bar_color = "ALTO RISCO OPERACIONAL", "danger", COLORS["risk_high"]
+            nivel, tone = "ALTO RISCO OPERACIONAL", "danger"
             rec = (
                 "Alta probabilidade de atraso relevante (>30 min) ou cancelamento. "
                 "Priorize voos matutinos ou reserve margem mínima de 2h para conexões críticas."
@@ -705,7 +716,7 @@ def main() -> None:
                     },
                 )
             )
-            style_plotly_fig(fig_gauge, height=280, show_legend=False, margin=dict(t=46, b=12, l=28, r=28))
+            style_plotly_fig(fig_gauge, height=280, show_legend=False, margin={"t": 46, "b": 12, "l": 28, "r": 28})
             render_plotly_chart(fig_gauge)
 
         with info_col:
@@ -791,18 +802,27 @@ def main() -> None:
             or_plot = glm_or[glm_or["feature"].isin(pretty_names)].copy()
             or_plot["label"] = or_plot["feature"].map(pretty_names)
             or_plot = or_plot.sort_values("odds_ratio", ascending=True)
-            or_colors = [COLORS["risk_high"] if v >= 1.0 else COLORS["status_ok"] for v in or_plot["odds_ratio"]]
+            # Paleta consistente e daltonismo-safe: vermelho/laranja (risco >= 1) vs azul (protetor < 1)
+            or_colors = [COLORS["risk_high"] if v >= 1.0 else COLORS["accent_primary"] for v in or_plot["odds_ratio"]]
 
             fig_or = go.Figure(
-                go.Bar(
+                go.Scatter(
                     x=or_plot["odds_ratio"],
                     y=or_plot["label"],
-                    orientation="h",
-                    marker_color=or_colors,
-                    text=or_plot["odds_ratio"].map(lambda v: f"{fmt_pt_num(v, 2)}x"),
-                    textposition="outside",
-                    cliponaxis=False,
-                    textfont=dict(family=FONT_MONO, size=10, color=COLORS["text_secondary"]),
+                    mode="markers+text",
+                    marker={"color": or_colors, "size": 9, "line": {"color": COLORS["bg_canvas"], "width": 1}},
+                    error_x={
+                        "type": "data",
+                        "symmetric": False,
+                        "array": (or_plot["or_ic95_high"] - or_plot["odds_ratio"]).to_numpy(),
+                        "arrayminus": (or_plot["odds_ratio"] - or_plot["or_ic95_low"]).to_numpy(),
+                        "color": COLORS["text_secondary"],
+                        "thickness": 1.6,
+                        "width": 4,
+                    },
+                    text=or_plot["odds_ratio"].map(lambda v: f" {fmt_pt_num(v, 2)}x"),
+                    textposition="middle right",
+                    textfont={"family": FONT_MONO, "size": 10, "color": COLORS["text_secondary"]},
                     customdata=np.stack([or_plot["or_ic95_low"], or_plot["or_ic95_high"], or_plot["p_value"]], axis=-1),
                     hovertemplate=(
                         "<b>%{y}</b><br>"
@@ -814,11 +834,11 @@ def main() -> None:
             )
             fig_or.add_vline(x=1.0, line_dash="dot", line_color=COLORS["text_muted"], line_width=1.2)
             fig_or.update_layout(
-                title="Odds Ratios — GLM Binomial (1,0 = Neutro)",
-                xaxis_title="Razão de Chances (OR)",
+                title="Forest Plot — Odds Ratios GLM (Escala Log, IC 95%)",
+                xaxis_title="Razão de Chances (OR, escala log)",
             )
-            style_plotly_fig(fig_or, height=450, show_legend=False, x_grid=True, y_grid=False, margin=dict(r=64))
-            fig_or.update_xaxes(range=[0, float(or_plot["odds_ratio"].max()) * 1.28])
+            style_plotly_fig(fig_or, height=450, show_legend=False, x_grid=True, y_grid=False, margin={"r": 56})
+            fig_or.update_xaxes(type="log")
             render_plotly_chart(fig_or)
 
         with c_ols:
@@ -828,15 +848,23 @@ def main() -> None:
             ols_colors = [COLORS["risk_mod"] if v >= 0.0 else COLORS["accent_primary"] for v in ols_plot["beta_min"]]
 
             fig_ols = go.Figure(
-                go.Bar(
+                go.Scatter(
                     x=ols_plot["beta_min"],
                     y=ols_plot["label"],
-                    orientation="h",
-                    marker_color=ols_colors,
-                    text=ols_plot["beta_min"].map(lambda v: f"{fmt_pt_num(v, 2, signed=True)}m"),
-                    textposition="outside",
-                    cliponaxis=False,
-                    textfont=dict(family=FONT_MONO, size=10, color=COLORS["text_secondary"]),
+                    mode="markers+text",
+                    marker={"color": ols_colors, "size": 9, "line": {"color": COLORS["bg_canvas"], "width": 1}},
+                    error_x={
+                        "type": "data",
+                        "symmetric": False,
+                        "array": (ols_plot["ic95_high"] - ols_plot["beta_min"]).to_numpy(),
+                        "arrayminus": (ols_plot["beta_min"] - ols_plot["ic95_low"]).to_numpy(),
+                        "color": COLORS["text_secondary"],
+                        "thickness": 1.6,
+                        "width": 4,
+                    },
+                    text=ols_plot["beta_min"].map(lambda v: f" {fmt_pt_num(v, 2, signed=True)}m"),
+                    textposition="middle right",
+                    textfont={"family": FONT_MONO, "size": 10, "color": COLORS["text_secondary"]},
                     customdata=np.stack([ols_plot["ic95_low"], ols_plot["ic95_high"], ols_plot["p_value"]], axis=-1),
                     hovertemplate=(
                         "<b>%{y}</b><br>"
@@ -848,25 +876,48 @@ def main() -> None:
             )
             fig_ols.add_vline(x=0.0, line_dash="dot", line_color=COLORS["text_muted"], line_width=1.2)
             fig_ols.update_layout(
-                title="Impacto no Atraso — OLS (HC3)",
+                title="Forest Plot — Efeito no Atraso OLS HC3 (IC 95%)",
                 xaxis_title="Minutos Extras na Partida (β)",
             )
-            style_plotly_fig(fig_ols, height=450, show_legend=False, x_grid=True, y_grid=False, margin=dict(r=68))
-            min_b, max_b = float(ols_plot["beta_min"].min()), float(ols_plot["beta_min"].max())
-            fig_ols.update_xaxes(range=[min_b * 2.25, max_b * 1.35])
+            style_plotly_fig(fig_ols, height=450, show_legend=False, x_grid=True, y_grid=False, margin={"r": 64})
             fig_ols.update_yaxes(ticklabelstandoff=8)
             render_plotly_chart(fig_ols)
 
-        top_imp = feat_imp.head(10).sort_values("importance_gain", ascending=True)
+        lgbm_pretty = {
+            "taxa_risco_rota_30d": "Risco Histórico da Rota (30d)",
+            "taxa_risco_origem_30d": "Risco Histórico da Origem (30d)",
+            "taxa_risco_empresa_30d": "Risco Histórico da Operadora (30d)",
+            "atraso_medio_rota_30d": "Atraso Médio da Rota (30d)",
+            "atraso_medio_origem_30d": "Atraso Médio da Origem (30d)",
+            "atraso_medio_empresa_30d": "Atraso Médio da Operadora (30d)",
+            "vol_voos_origem_30d": "Volume de Voos na Origem (30d)",
+            "voos_origem_hora": "Congestionamento Horário (Origem)",
+            "hora_partida": "Hora Prevista de Partida",
+            "dia_semana": "Dia da Semana",
+            "duracao_prevista_min": "Duração Prevista do Voo (min)",
+            "numero_assentos": "Número de Assentos",
+            "icao_origem": "Aeroporto de Origem (ICAO)",
+            "icao_destino": "Aeroporto de Destino (ICAO)",
+            "icao_empresa": "Companhia Aérea (ICAO)",
+            "faixa_horaria": "Faixa Horária",
+            "alta_temporada": "Alta Temporada (Jan/Jul/Dez)",
+            "fim_de_semana": "Fim de Semana",
+            "feriado": "Feriado Nacional",
+            "vespera_feriado": "Véspera/Pós-Feriado",
+            "hub_origem": "Origem em Grande Hub",
+            "hub_destino": "Destino em Grande Hub",
+        }
+        top_imp = feat_imp.head(10).sort_values("importance_gain", ascending=True).copy()
+        top_imp["label"] = top_imp["feature"].map(lambda f: lgbm_pretty.get(str(f), str(f)))
         fig_imp = go.Figure(
             go.Bar(
                 x=top_imp["importance_gain"],
-                y=top_imp["feature"],
+                y=top_imp["label"],
                 orientation="h",
                 marker_color=COLORS["accent_primary"],
                 text=top_imp["importance_gain"].map(fmt_pt_int),
                 textposition="outside",
-                textfont=dict(family=FONT_MONO, size=10, color=COLORS["text_secondary"]),
+                textfont={"family": FONT_MONO, "size": 10, "color": COLORS["text_secondary"]},
                 hovertemplate="<b>%{y}</b><br>Information Gain: %{x:,.1f}<extra></extra>",
             )
         )
@@ -874,7 +925,7 @@ def main() -> None:
             title="Top 10 Variáveis — LightGBM (Information Gain)",
             xaxis_title="Ganho Total",
         )
-        style_plotly_fig(fig_imp, height=320, show_legend=False, x_grid=True, y_grid=False, margin=dict(r=68))
+        style_plotly_fig(fig_imp, height=340, show_legend=False, x_grid=True, y_grid=False, margin={"r": 68})
         fig_imp.update_xaxes(range=[0, float(top_imp["importance_gain"].max()) * 1.18])
         render_plotly_chart(fig_imp)
 
@@ -939,19 +990,19 @@ def main() -> None:
             items=[
                 (
                     "Estabilidade em Baixa Temporada (Set–Nov)",
-                    'O modelo calibrado manteve aderência rigorosa entre risco real e previsto, com gap de calibração '
-                    'inferior a <span class="av-num-ok">0,5 p.p.</span> ao longo de todo o outono/primavera.',
+                    ('O modelo calibrado manteve aderência rigorosa entre risco real e previsto, com gap de calibração '
+                    'inferior a <span class="av-num-ok">0,5 p.p.</span> ao longo de todo o outono/primavera.'),
                 ),
                 (
                     f"Choque Sazonal ({pico_psi_mes} — Out-of-Time)",
-                    f'Em {html.escape(pico_psi_mes)}, o risco real saltou para <span class="av-num-risk">{fmt_pt_pct(pico_real_pct, 2)}</span> contra '
+                    (f'Em {html.escape(pico_psi_mes)}, o risco real saltou para <span class="av-num-risk">{fmt_pt_pct(pico_real_pct, 2)}</span> contra '
                     f'<span class="av-num">{fmt_pt_pct(pico_prev_pct, 2)}</span> previsto (<span class="av-num-risk">{fmt_pt_pp(pico_gap_pp, 2)}</span>) '
-                    f'e o PSI atingiu <span class="av-num-risk">{fmt_pt_num(pico_psi_val, 4)}</span>.',
+                    f'e o PSI atingiu <span class="av-num-risk">{fmt_pt_num(pico_psi_val, 4)}</span>.'),
                 ),
                 (
                     "Protocolo Recomendado de MLOps",
-                    'Disparar recalibração (Platt/Isotonic) sempre que <span class="av-num">PSI ≥ 0,10</span> e '
-                    'executar retreino em janela móvel de <span class="av-num">12 meses</span> cobrindo dezembro.',
+                    ('Disparar recalibração (Platt/Isotonic) sempre que <span class="av-num">PSI ≥ 0,10</span> e '
+                    'executar retreino em janela móvel de <span class="av-num">12 meses</span> cobrindo dezembro.'),
                 ),
             ],
             tone="danger",
@@ -967,7 +1018,7 @@ def main() -> None:
                 line_width=0,
                 annotation_text="Teste OOT",
                 annotation_position="top left",
-                annotation_font=dict(family=FONT_MONO, size=10, color=COLORS["text_muted"]),
+                annotation_font={"family": FONT_MONO, "size": 10, "color": COLORS["text_muted"]},
             )
             fig_cal.add_trace(
                 go.Scatter(
@@ -975,8 +1026,8 @@ def main() -> None:
                     y=monitoring["taxa_real_pct"],
                     mode="lines+markers",
                     name="Risco Real Observado (%)",
-                    line=dict(color=COLORS["risk_high"], width=2.4),
-                    marker=dict(size=6, color=COLORS["risk_high"]),
+                    line={"color": COLORS["risk_high"], "width": 2.4},
+                    marker={"size": 6, "color": COLORS["risk_high"]},
                     hovertemplate="<b>%{x}</b><br>Real: %{y:.2f}%<extra></extra>",
                 )
             )
@@ -986,8 +1037,8 @@ def main() -> None:
                     y=monitoring["prob_media_lgbm_cal_pct"],
                     mode="lines+markers",
                     name="Prob. Média Prevista (%)",
-                    line=dict(color=COLORS["accent_primary"], width=2.2, dash="dot"),
-                    marker=dict(size=6, color=COLORS["accent_primary"]),
+                    line={"color": COLORS["accent_primary"], "width": 2.2, "dash": "dot"},
+                    marker={"size": 6, "color": COLORS["accent_primary"]},
                     hovertemplate="<b>%{x}</b><br>Previsto: %{y:.2f}%<extra></extra>",
                 )
             )
@@ -1025,7 +1076,7 @@ def main() -> None:
                 line_width=1.2,
                 annotation_text="Atenção (0,10)",
                 annotation_position="top right",
-                annotation_font=dict(family=FONT_MONO, size=10, color=COLORS["risk_mod"]),
+                annotation_font={"family": FONT_MONO, "size": 10, "color": COLORS["risk_mod"]},
             )
             fig_psi.add_hline(
                 y=0.25,
@@ -1034,7 +1085,7 @@ def main() -> None:
                 line_width=1.2,
                 annotation_text="Crítico (0,25)",
                 annotation_position="top right",
-                annotation_font=dict(family=FONT_MONO, size=10, color=COLORS["risk_high"]),
+                annotation_font={"family": FONT_MONO, "size": 10, "color": COLORS["risk_high"]},
             )
             style_plotly_fig(fig_psi, height=380, show_legend=True)
             fig_psi.update_xaxes(type="category")

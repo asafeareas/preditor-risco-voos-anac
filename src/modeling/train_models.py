@@ -56,8 +56,10 @@ MODELS_DIR = Path("models")
 REPORTS_DIR = Path("reports")
 PREDICTIONS_PATH = Path("data/gold/predictions_2025.parquet")
 
-# Features numéricas interpretáveis para os modelos estatísticos (OLS / GLM)
-STAT_NUMERIC_COLS = [
+# Features numéricas interpretáveis sem multicolinearidade (corrige DS-05: VIF < 5):
+# - OLS (duração em minutos) usa `atraso_medio_*_30d`
+# - GLM (probabilidade de risco) usa `taxa_risco_*_30d`
+_STAT_COMMON_COLS = [
     "fim_de_semana",
     "alta_temporada",
     "feriado",
@@ -67,12 +69,18 @@ STAT_NUMERIC_COLS = [
     "hub_origem",
     "hub_destino",
     "voos_origem_hora",
-    "taxa_risco_empresa_30d",
+]
+
+OLS_NUMERIC_COLS = _STAT_COMMON_COLS + [
     "atraso_medio_empresa_30d",
-    "taxa_risco_origem_30d",
     "atraso_medio_origem_30d",
-    "taxa_risco_rota_30d",
     "atraso_medio_rota_30d",
+]
+
+GLM_NUMERIC_COLS = _STAT_COMMON_COLS + [
+    "taxa_risco_empresa_30d",
+    "taxa_risco_origem_30d",
+    "taxa_risco_rota_30d",
 ]
 
 # Features completas para LightGBM
@@ -117,10 +125,11 @@ def expected_calibration_error(y_true: np.ndarray, y_prob: np.ndarray, n_bins: i
     return float(ece)
 
 
-def build_stat_design_matrix(df: pd.DataFrame) -> pd.DataFrame:
-    """Constrói matriz de design interpretável para OLS e GLM Binomial (sem multicolinearidade exata)."""
+def build_stat_design_matrix(df: pd.DataFrame, numeric_cols: list[str] | None = None) -> pd.DataFrame:
+    """Constrói matriz de design interpretável para OLS ou GLM Binomial (sem multicolinearidade severa)."""
+    cols = numeric_cols if numeric_cols is not None else OLS_NUMERIC_COLS
     X = pd.DataFrame(index=df.index)
-    for col in STAT_NUMERIC_COLS:
+    for col in cols:
         X[col] = df[col].astype(float)
 
     # Dummies de faixa horária (referência: manha)
@@ -137,12 +146,13 @@ def build_stat_design_matrix(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def compute_vif_table(X: pd.DataFrame, sample_size: int = 50_000) -> pd.DataFrame:
-    """Calcula VIF em amostra estratificada/aleatória para diagnóstico de multicolinearidade."""
+    """Calcula VIF incluindo a constante na matriz de design (fórmula estatística exata)."""
     X_sample = X.sample(n=min(sample_size, len(X)), random_state=42)
-    cols = [c for c in X_sample.columns if c != "const"]
-    X_mat = X_sample[cols].to_numpy(dtype=float)
+    X_mat = X_sample.to_numpy(dtype=float)
     rows = []
-    for idx, col in enumerate(cols):
+    for idx, col in enumerate(X_sample.columns):
+        if col == "const":
+            continue
         vif_val = float(variance_inflation_factor(X_mat, idx))
         rows.append({"feature": col, "vif": round(vif_val, 3)})
     return pd.DataFrame(rows).sort_values("vif", ascending=False).reset_index(drop=True)
@@ -151,7 +161,7 @@ def compute_vif_table(X: pd.DataFrame, sample_size: int = 50_000) -> pd.DataFram
 def fit_frente_a_regression(df: pd.DataFrame) -> tuple[dict, pd.DataFrame, pd.DataFrame, pd.Series]:
     """Frente A: OLS (HC3) e Log-OLS (Duan smearing) para duração do atraso em minutos."""
     reg_df = df.loc[(~df["voo_cancelado"]) & df["alvo_atraso_min"].notna()].copy()
-    X_all = build_stat_design_matrix(reg_df)
+    X_all = build_stat_design_matrix(reg_df, numeric_cols=OLS_NUMERIC_COLS)
     y_all = reg_df["alvo_atraso_min"].astype(float)
 
     train_mask = reg_df["split"] == "train"
@@ -214,7 +224,7 @@ def fit_frente_a_regression(df: pd.DataFrame) -> tuple[dict, pd.DataFrame, pd.Da
     pred_log_test = np.maximum(0.0, np.exp(log_ols_fit.predict(X_test).to_numpy()) * duan_smearing - 1.0)
 
     # Previsão OLS para todos os voos do dataset (para uso no app e monitoramento)
-    X_full_all = build_stat_design_matrix(df)
+    X_full_all = build_stat_design_matrix(df, numeric_cols=OLS_NUMERIC_COLS)
     pred_ols_all = pd.Series(ols_fit.predict(X_full_all), index=df.index, name="pred_atraso_min_ols")
 
     metrics = {
@@ -295,11 +305,11 @@ def fit_frente_b_classification(
     test_mask = df["split"] == "test"
 
     y_all = df["alvo_risco"].to_numpy(dtype=int)
-    y_train, y_val, y_test = y_all[train_mask], y_all[val_mask], y_all[test_mask]
+    y_train, _y_val, y_test = y_all[train_mask], y_all[val_mask], y_all[test_mask]
 
-    # 1. GLM Binomial (Regressão Logística)
+    # 1. GLM Binomial (Regressão Logística — usa apenas taxa_risco_*_30d para evitar colinearidade)
     logger.info("Frente B — Treinando GLM Binomial (Regressão Logística) em %d voos...", int(train_mask.sum()))
-    X_stat = build_stat_design_matrix(df)
+    X_stat = build_stat_design_matrix(df, numeric_cols=GLM_NUMERIC_COLS)
     glm_fit = sm.GLM(
         y_train,
         X_stat.loc[train_mask],
@@ -319,7 +329,7 @@ def fit_frente_b_classification(
     )
 
     p_glm_all = glm_fit.predict(X_stat).to_numpy()
-    p_glm_val = p_glm_all[val_mask]
+    p_glm_all[val_mask]
     p_glm_test = p_glm_all[test_mask]
 
     # 2. LightGBM — separação rigorosa de splits (corrige DS-03 e DS-04):
@@ -507,7 +517,7 @@ def run_training(
     glm_or_df.to_csv(REPORTS_DIR / "glm_odds_ratios.csv", index=False)
 
     summary = {
-        "n_total": int(len(df)),
+        "n_total": len(df),
         "splits": df["split"].value_counts().to_dict(),
         "frente_a_regressao": metrics_a,
         "frente_b_classificacao": metrics_b,
@@ -539,13 +549,18 @@ def run_training(
             "alvo_risco",
         ]
     ].copy()
-    pred_out["pred_atraso_min_ols"] = pred_ols_all.values
-    pred_out["prob_glm"] = preds_b["prob_glm"].values
-    pred_out["prob_lgbm_raw"] = preds_b["prob_lgbm_raw"].values
-    pred_out["prob_lgbm_cal"] = preds_b["prob_lgbm_cal"].values
+    pred_out["pred_atraso_min_ols"] = pred_ols_all.to_numpy(dtype=np.float32)
+    pred_out["prob_glm"] = preds_b["prob_glm"].to_numpy(dtype=np.float32)
+    pred_out["prob_lgbm_raw"] = preds_b["prob_lgbm_raw"].to_numpy(dtype=np.float32)
+    pred_out["prob_lgbm_cal"] = preds_b["prob_lgbm_cal"].to_numpy(dtype=np.float32)
 
     PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    pred_out.to_parquet(PREDICTIONS_PATH, index=False, compression="snappy")
+    pred_out.to_parquet(
+        PREDICTIONS_PATH,
+        index=False,
+        compression="zstd",
+        row_group_size=100_000,
+    )
     if s3_bucket:
         upload_to_s3(
             PREDICTIONS_PATH,

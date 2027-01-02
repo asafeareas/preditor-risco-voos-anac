@@ -39,9 +39,12 @@ flowchart LR
 ├── notebooks/          # EDA estatística e testes de hipótese
 ├── reports/            # Relatórios executivos e saídas de monitoramento
 ├── src/
-│   ├── ingestion/      # Download e padronização dos dados ANAC (VRA) + upload S3
-│   ├── features/       # Engenharia de atributos estritamente temporal (sem leakage)
-│   ├── modeling/       # Regressão Linear (OLS), GLM Binomial, LightGBM e calibração
+│   ├── config.py       # Configuração centralizada via variáveis de ambiente e validadores SQL/AWS
+│   ├── pipeline.py     # Orquestrador CLI unificado (`python -m src.pipeline run`)
+│   ├── ingestion/      # Download resiliente (retries + escrita atômica) ANAC VRA + upload S3
+│   ├── features/       # Engenharia de atributos estritamente temporal + Online Feature Store 30d
+│   ├── modeling/       # OLS HC3 (VIF < 5), Log-OLS Duan exato, GLM Binomial e LightGBM calibrado OOS (sem pickle)
+│   ├── inference/      # Motor único de inferência pré-voo com verificação SHA-256
 │   └── monitoring/     # Cálculo de PSI, calibração mensal e relatórios de drift
 ├── tests/              # Testes unitários e validação de dados
 ├── pyproject.toml      # Dependências e configuração do pacote Python
@@ -53,19 +56,23 @@ flowchart LR
 ## Como Executar o Projeto Ponta a Ponta
 
 ```bash
+# Opção recomendada — Orquestrador único (ponta a ponta):
+python -m src.pipeline run --skip-ingest
+
+# Ou executando cada etapa individualmente:
 # 1. Ingestão ANAC VRA (raw CSV + silver Parquet + upload opcional S3)
-python -m src.ingestion.vra_ingest --start 2025-01 --end 2025-12 --s3-bucket preditor-voos-anac-asafe --aws-region us-east-1
+python -m src.ingestion.vra_ingest --start 2025-01 --end 2025-12 --s3-bucket <seu-bucket> --aws-region us-east-1
 
 # 2. Consulta analítica direta no Amazon S3 via DuckDB (custo $0)
-python -m src.query_s3
+python -m src.query_s3 --bucket <seu-bucket> --region us-east-1
 
 # 3. EDA Estatística e Testes de Hipótese
 python -m src.eda
 
-# 4. Engenharia de Features Estritamente Temporal (camada gold)
-python -m src.features.build_features --s3-bucket preditor-voos-anac-asafe --aws-region us-east-1
+# 4. Engenharia de Features Temporal (camada gold + Online Feature Store 30d)
+python -m src.features.build_features --s3-bucket <seu-bucket> --aws-region us-east-1
 
-# 5. Modelagem Estatística (OLS HC3, Log-OLS, GLM Binomial) + LightGBM Calibrado
+# 5. Modelagem Estatística (OLS HC3, Log-OLS Duan, GLM Binomial) + LightGBM Calibrado OOS (sem pickle)
 python -m src.modeling.train_models
 
 # 6. Monitoramento de Estabilidade (PSI) e Drift Mensal
@@ -77,7 +84,9 @@ streamlit run app/streamlit_app.py
 
 ---
 
-## Documentação e Relatórios Entregues
+## Documentação, Auditoria e Relatórios Entregues
+
+- **Auditoria Técnica Multiagente (Resumo Executivo & Roadmap):** [docs/audit/00-executive-summary.md](docs/audit/00-executive-summary.md) | [docs/audit/06-remediation-roadmap.md](docs/audit/06-remediation-roadmap.md)
 
 - **Escopo Técnico e de Negócio:** [docs/escopo.md](docs/escopo.md)
 - **Model Card (Diagnóstico e Calibração):** [docs/model_card.md](docs/model_card.md)
